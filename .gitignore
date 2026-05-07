@@ -8,6 +8,7 @@ __pycache__/
 data/input/*
 data/audio/*
 data/output/*
+data/cache/*
 !data/input/.gitkeep
 !data/audio/.gitkeep
 !data/output/.gitkeep

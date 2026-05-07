@@ -31,6 +31,7 @@ lecture-ai/
 │  ├─ download_video.py
 │  ├─ extract_audio.py
 │  ├─ transcribe.py
+│  ├─ web_app.py
 │  └─ main.py
 ├─ requirements.txt
 └─ README.md
@@ -83,6 +84,28 @@ ffmpeg -version
 URL 입력 방식은 실행 시 실제 영상을 다운로드해야 하므로 인터넷 연결이 필요합니다.
 
 ## 실행 방법
+
+### 방법 0. UI 페이지로 테스트
+
+파일 업로드 또는 영상 URL 입력으로 테스트할 수 있는 로컬 UI를 실행합니다.
+
+```powershell
+python src/web_app.py
+```
+
+브라우저에서 아래 주소를 엽니다.
+
+```text
+http://127.0.0.1:8001
+```
+
+이미 8001 포트를 사용 중이면 다른 포트로 실행할 수 있습니다.
+
+```powershell
+python src/web_app.py --port 8002
+```
+
+첫 실행에서는 WhisperX 모델 다운로드 때문에 시간이 걸릴 수 있습니다. 결과는 `data/output/`에 JSON으로 저장됩니다.
 
 ### 방법 1. 로컬 영상 파일로 실행
 

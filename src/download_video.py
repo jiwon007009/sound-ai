@@ -5,6 +5,8 @@ from pathlib import Path
 
 from yt_dlp import YoutubeDL
 
+from ffmpeg_utils import find_ffmpeg_dir
+
 
 def download_video(url: str, output_path: str | Path) -> Path:
     output_path = Path(output_path)
@@ -18,6 +20,9 @@ def download_video(url: str, output_path: str | Path) -> Path:
         "noplaylist": True,
         "quiet": False,
     }
+    ffmpeg_dir = find_ffmpeg_dir()
+    if ffmpeg_dir:
+        options["ffmpeg_location"] = ffmpeg_dir
 
     with YoutubeDL(options) as downloader:
         downloader.extract_info(url, download=True)

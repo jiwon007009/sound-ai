@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import argparse
-import shutil
 import subprocess
 from pathlib import Path
+
+from ffmpeg_utils import find_ffmpeg
 
 
 def extract_audio(video_path: str | Path, output_path: str | Path) -> Path:
@@ -13,11 +14,11 @@ def extract_audio(video_path: str | Path, output_path: str | Path) -> Path:
     if not video_path.exists():
         raise FileNotFoundError(f"Input video not found: {video_path}")
 
-    ffmpeg_bin = shutil.which("ffmpeg")
+    ffmpeg_bin = find_ffmpeg()
     if ffmpeg_bin is None:
         raise FileNotFoundError(
-            "ffmpeg executable was not found in PATH. Install FFmpeg and make sure "
-            "the `ffmpeg` command is available in your terminal."
+            "ffmpeg executable was not found. Install FFmpeg or set "
+            "LECTURE_AI_FFMPEG to the full ffmpeg.exe path."
         )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
