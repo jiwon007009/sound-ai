@@ -8,11 +8,45 @@ import torch
 import whisperx
 
 
+ACCURACY_PRESETS = {
+    "fast": {
+        "beam_size": 3,
+        "best_of": 3,
+        "patience": 1,
+        "condition_on_previous_text": False,
+        "vad_onset": 0.5,
+        "vad_offset": 0.363,
+        "chunk_size": 30,
+    },
+    "balanced": {
+        "beam_size": 5,
+        "best_of": 5,
+        "patience": 1,
+        "condition_on_previous_text": False,
+        "vad_onset": 0.45,
+        "vad_offset": 0.3,
+        "chunk_size": 25,
+    },
+    "accurate": {
+        "beam_size": 8,
+        "best_of": 8,
+        "patience": 1.2,
+        "condition_on_previous_text": True,
+        "vad_onset": 0.35,
+        "vad_offset": 0.25,
+        "chunk_size": 20,
+    },
+}
+
+
 def transcribe(
     audio_path: str | Path,
     model_name: str = "base",
     language: str | None = None,
     batch_size: int = 16,
+    accuracy: str = "balanced",
+    initial_prompt: str | None = None,
+    hotwords: str | None = None,
 ) -> dict:
     audio_path = Path(audio_path)
     if not audio_path.exists():
@@ -20,16 +54,37 @@ def transcribe(
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     compute_type = "float16" if device == "cuda" else "int8"
+    preset = ACCURACY_PRESETS.get(accuracy, ACCURACY_PRESETS["balanced"])
+
+    asr_options = {
+        "beam_size": preset["beam_size"],
+        "best_of": preset["best_of"],
+        "patience": preset["patience"],
+        "condition_on_previous_text": preset["condition_on_previous_text"],
+    }
+    if initial_prompt:
+        asr_options["initial_prompt"] = initial_prompt
+    if hotwords:
+        asr_options["hotwords"] = hotwords
+
+    vad_options = {
+        "vad_onset": preset["vad_onset"],
+        "vad_offset": preset["vad_offset"],
+        "chunk_size": preset["chunk_size"],
+    }
 
     model = whisperx.load_model(
         model_name,
         device=device,
         compute_type=compute_type,
+        asr_options=asr_options,
+        language=language,
+        vad_options=vad_options,
     )
 
     audio = whisperx.load_audio(str(audio_path))
 
-    transcribe_kwargs = {"batch_size": batch_size}
+    transcribe_kwargs = {"batch_size": batch_size, "chunk_size": preset["chunk_size"]}
     if language:
         transcribe_kwargs["language"] = language
 
@@ -51,6 +106,16 @@ def transcribe(
         )
         result["language"] = detected_language
 
+    result["settings"] = {
+        "model": model_name,
+        "language": detected_language,
+        "device": device,
+        "compute_type": compute_type,
+        "accuracy": accuracy,
+        "batch_size": batch_size,
+        "audio": str(audio_path),
+        "hotwords": hotwords or None,
+    }
     return result
 
 
@@ -92,6 +157,22 @@ def build_parser() -> argparse.ArgumentParser:
         default=16,
         help="Transcription batch size. Lower this if you run out of GPU memory.",
     )
+    parser.add_argument(
+        "--accuracy",
+        choices=sorted(ACCURACY_PRESETS),
+        default="balanced",
+        help="Accuracy/speed preset for decoding and VAD.",
+    )
+    parser.add_argument(
+        "--initial-prompt",
+        default=None,
+        help="Optional prompt to guide the first transcription window.",
+    )
+    parser.add_argument(
+        "--hotwords",
+        default=None,
+        help="Comma-separated terms that should be recognized more reliably.",
+    )
     return parser
 
 
@@ -102,6 +183,9 @@ if __name__ == "__main__":
         model_name=args.model,
         language=args.language,
         batch_size=args.batch_size,
+        accuracy=args.accuracy,
+        initial_prompt=args.initial_prompt,
+        hotwords=args.hotwords,
     )
     output = save_result(result, args.output)
 
