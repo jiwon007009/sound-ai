@@ -190,6 +190,7 @@ class LectureAIHandler(BaseHTTPRequestHandler):
             initial_prompt=initial_prompt,
             hotwords=hotwords,
             enhance_audio=enhance_audio,
+            keep_media=False,
         )
 
         result = read_json(result_path)
@@ -197,10 +198,9 @@ class LectureAIHandler(BaseHTTPRequestHandler):
             {
                 "ok": True,
                 "paths": {
-                    "video": str((video_path or download_path).relative_to(ROOT_DIR)),
-                    "audio": str(audio_path.relative_to(ROOT_DIR)),
                     "json": str(result_path.relative_to(ROOT_DIR)),
                 },
+                "storage": result.get("storage", {}),
                 "summary": summarize_result(result),
                 "result_url": f"/result?file={html.escape(result_path.name)}",
             }
@@ -709,6 +709,7 @@ INDEX_HTML = """<!doctype html>
     function renderResult(payload) {
       const summary = payload.summary || {};
       const paths = payload.paths || {};
+      const storage = payload.storage || {};
       const segments = summary.preview || [];
       jsonLink.href = payload.result_url;
       jsonLink.hidden = false;
@@ -728,8 +729,9 @@ INDEX_HTML = """<!doctype html>
           <div class="metric"><span>Segments</span>${summary.segment_count ?? 0}</div>
           <div class="metric"><span>JSON</span>${escapeHtml(paths.json || "-")}</div>
         </div>
+        <div class="hint">저장 공간 절약을 위해 원본 영상과 추출 오디오는 처리 후 삭제했고, 전사 JSON만 보관했습니다.</div>
         <div class="segments">${segmentHtml}</div>
-        <pre>${escapeHtml(JSON.stringify(paths, null, 2))}</pre>
+        <pre>${escapeHtml(JSON.stringify({ paths, storage }, null, 2))}</pre>
       `;
     }
 

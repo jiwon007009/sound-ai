@@ -8,6 +8,40 @@ from extract_audio import extract_audio
 from transcribe import save_result, transcribe
 
 
+ROOT_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT_DIR / "data"
+SAFE_CLEANUP_DIRS = (
+    DATA_DIR / "input",
+    DATA_DIR / "audio",
+)
+
+
+def cleanup_intermediate_files(*paths: str | Path | None) -> list[str]:
+    removed = []
+    for path in paths:
+        if path is None:
+            continue
+        candidate = Path(path)
+        if not candidate.is_absolute():
+            candidate = ROOT_DIR / candidate
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if not resolved.exists() or not resolved.is_file():
+            continue
+        if not _is_in_safe_cleanup_dir(resolved):
+            continue
+        resolved.unlink()
+        removed.append(str(resolved.relative_to(ROOT_DIR)))
+    return removed
+
+
+def _is_in_safe_cleanup_dir(path: Path) -> bool:
+    safe_dirs = [directory.resolve() for directory in SAFE_CLEANUP_DIRS]
+    return any(path == directory or directory in path.parents for directory in safe_dirs)
+
+
 def run_pipeline(
     video_path: str | Path | None,
     audio_path: str | Path,
@@ -21,6 +55,7 @@ def run_pipeline(
     initial_prompt: str | None = None,
     hotwords: str | None = None,
     enhance_audio: bool = True,
+    keep_media: bool = True,
 ) -> Path:
     if input_url:
         video_path = download_video(input_url, download_path)
@@ -38,7 +73,20 @@ def run_pipeline(
         initial_prompt=initial_prompt,
         hotwords=hotwords,
     )
-    return save_result(result, output_path)
+    if not keep_media:
+        deleted_media = cleanup_intermediate_files(video_path, audio_path)
+        result["storage"] = {
+            "policy": "json_only",
+            "deleted": deleted_media,
+        }
+    else:
+        result["storage"] = {
+            "policy": "keep_media",
+            "deleted": [],
+        }
+
+    result_path = save_result(result, output_path)
+    return result_path
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -107,6 +155,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Disable light ASR-oriented filtering and loudness normalization.",
     )
+    parser.add_argument(
+        "--delete-media",
+        action="store_true",
+        help="Delete generated video/audio files under data/input and data/audio after JSON is saved.",
+    )
     return parser
 
 
@@ -129,5 +182,6 @@ if __name__ == "__main__":
         initial_prompt=args.initial_prompt,
         hotwords=args.hotwords,
         enhance_audio=not args.no_enhance_audio,
+        keep_media=not args.delete_media,
     )
     print(f"Pipeline completed: {output}")
