@@ -106,6 +106,11 @@ def transcribe(
     result = model.transcribe(audio, **transcribe_kwargs)
     detected_language = result.get("language") or language
 
+    # Free ASR model from GPU before loading align model
+    del model
+    if device == "cuda":
+        torch.cuda.empty_cache()
+
     if detected_language:
         align_model, align_metadata = whisperx.load_align_model(
             language_code=detected_language,
@@ -120,6 +125,11 @@ def transcribe(
             return_char_alignments=False,
         )
         result["language"] = detected_language
+
+        # Free align model from GPU
+        del align_model
+        if device == "cuda":
+            torch.cuda.empty_cache()
 
     result["settings"] = {
         "model": model_name,

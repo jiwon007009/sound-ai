@@ -68,19 +68,22 @@ def run_transcribe_phase(
         raise ValueError("Either video_path or input_url must be provided.")
 
     extract_audio(video_path, audio_path, enhance=enhance_audio)
-    result = transcribe(
-        audio_path=audio_path,
-        model_name=model_name,
-        language=language,
-        batch_size=batch_size,
-        accuracy=accuracy,
-        initial_prompt=initial_prompt,
-        hotwords=hotwords,
-    )
+    try:
+        result = transcribe(
+            audio_path=audio_path,
+            model_name=model_name,
+            language=language,
+            batch_size=batch_size,
+            accuracy=accuracy,
+            initial_prompt=initial_prompt,
+            hotwords=hotwords,
+        )
+    finally:
+        if not keep_media:
+            cleanup_intermediate_files(video_path, audio_path)
 
     if not keep_media:
-        deleted = cleanup_intermediate_files(video_path, audio_path)
-        result["storage"] = {"policy": "json_only", "deleted": deleted}
+        result["storage"] = {"policy": "json_only", "deleted": [str(video_path), str(audio_path)]}
     else:
         result["storage"] = {"policy": "keep_media", "deleted": []}
 
