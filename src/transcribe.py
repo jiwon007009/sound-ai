@@ -7,6 +7,21 @@ from pathlib import Path
 import torch
 import whisperx
 
+# PyTorch 2.6+ changed torch.load weights_only default to True, which breaks
+# WhisperX/speechbrain/pyannote checkpoints that contain omegaconf/typing globals.
+# Patching torch.load to keep weights_only=False for all internal model loads.
+import functools as _functools
+_orig_torch_load = torch.load
+
+@_functools.wraps(_orig_torch_load)
+def _patched_torch_load(*args, **kwargs):
+    # Force weights_only=False: lightning_fabric passes weights_only=None which
+    # PyTorch 2.6+ treats as True. setdefault doesn't help when the key exists.
+    kwargs["weights_only"] = False
+    return _orig_torch_load(*args, **kwargs)
+
+torch.load = _patched_torch_load
+
 
 ACCURACY_PRESETS = {
     "fast": {
