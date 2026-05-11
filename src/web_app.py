@@ -206,7 +206,7 @@ class LectureAIHandler(BaseHTTPRequestHandler):
             "transcript_url": f"/result?file={html.escape(transcript_path.name)}",
             "transcript_preview": [
                 {"start": s.get("start"), "end": s.get("end"), "text": str(s.get("text", "")).strip()}
-                for s in segments[:8]
+                for s in segments
             ],
             "segment_count": len(segments),
             "language": transcript_data.get("language"),
@@ -329,6 +329,7 @@ INDEX_HTML = """<!doctype html>
     .loading-note { margin-top: 12px; color: var(--muted); font-size: 13px; line-height: 1.45; }
     .error { color: var(--error); white-space: pre-wrap; }
     pre { max-height: 200px; overflow: auto; margin: 0; border: 1px solid var(--line); border-radius: 6px; padding: 12px; background: #111820; color: #edf4f4; font-size: 12px; line-height: 1.45; white-space: pre-wrap; }
+    .transcript-scroll { max-height: 520px; overflow-y: auto; display: grid; gap: 8px; padding-right: 4px; }
     @media (max-width: 820px) { header, .workspace { display: block; } .status { text-align: left; margin-top: 8px; } .card { margin-bottom: 14px; } .row2, .row3, .meta, .loading-meta { grid-template-columns: 1fr; } }
   </style>
 </head>
@@ -575,12 +576,15 @@ function renderResult(d) {
     }
   }
 
-  // Transcript preview
-  html += `<h3>전사 미리보기</h3>`;
-  if (d.transcript_preview && d.transcript_preview.length) {
-    for (const s of d.transcript_preview) {
-      html += `<div class="segment"><div class="time">${fmtTimeSec(s.start)} ~ ${fmtTimeSec(s.end)}</div><div>${esc(s.text)}</div></div>`;
+  // Full transcript
+  const segs = d.transcript_preview || [];
+  html += `<h3>전사 전체 (${segs.length}개 구간)</h3>`;
+  if (segs.length) {
+    html += `<div class="transcript-scroll">`;
+    for (const s of segs) {
+      html += `<div class="segment"><div class="time">${fmtTime2(s.start)} ~ ${fmtTime2(s.end)}</div><div>${esc(s.text)}</div></div>`;
     }
+    html += `</div>`;
   } else {
     html += `<div class="hint">표시할 segment가 없습니다.</div>`;
   }
@@ -593,7 +597,11 @@ function fmtTime(sec) {
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
   return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
-function fmtTimeSec(v) { return typeof v === "number" ? v.toFixed(2) + "s" : "-"; }
+function fmtTime2(sec) {
+  if (typeof sec !== "number") return "-";
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = (sec % 60).toFixed(1);
+  return h > 0 ? `${pad(h)}:${pad(m)}:${String(s).padStart(4,"0")}` : `${pad(m)}:${String(s).padStart(4,"0")}`;
+}
 function fmtDur(sec) { const m = Math.floor(sec/60), s = sec%60; return m > 0 ? `${m}분 ${String(s).padStart(2,"0")}초` : `${s}초`; }
 function pad(n) { return String(n).padStart(2, "0"); }
 function esc(v) { return String(v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#039;"); }
