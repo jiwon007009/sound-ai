@@ -149,6 +149,7 @@ class LectureAIHandler(BaseHTTPRequestHandler):
         hotwords = field_value(form, "hotwords", "").strip() or None
         enhance_audio = field_value(form, "enhance_audio", "") == "on"
         full_pipeline = field_value(form, "full_pipeline", "") == "on"
+        show_transcript = field_value(form, "show_transcript", "") == "on"
         openai_model = field_value(form, "openai_model", "gpt-4o-mini")
 
         input_url = field_value(form, "input_url", "").strip()
@@ -207,10 +208,15 @@ class LectureAIHandler(BaseHTTPRequestHandler):
             "mode": "transcribe_only",
             "paths": {"transcript": str(transcript_path.relative_to(ROOT_DIR))},
             "transcript_url": f"/result?file={html.escape(transcript_path.name)}",
-            "transcript_preview": [
-                {"start": s.get("start"), "end": s.get("end"), "text": str(s.get("text", "")).strip()}
-                for s in segments
-            ],
+            "show_transcript": show_transcript,
+            "transcript_preview": (
+                [
+                    {"start": s.get("start"), "end": s.get("end"), "text": str(s.get("text", "")).strip()}
+                    for s in segments
+                ]
+                if show_transcript
+                else []
+            ),
             "segment_count": len(segments),
             "language": transcript_data.get("language"),
             "timing": {
@@ -893,6 +899,14 @@ INDEX_HTML = """<!doctype html>
         <input id="full_pipeline" name="full_pipeline" type="checkbox" class="toggle-cb">
         <div class="toggle-switch"></div>
       </label>
+      <label class="toggle-row">
+        <div class="toggle-left">
+          <div class="toggle-title">전사 보기</div>
+          <div class="toggle-sub">결과 화면에 전사 문단 표시</div>
+        </div>
+        <input id="show_transcript" name="show_transcript" type="checkbox" class="toggle-cb" checked>
+        <div class="toggle-switch"></div>
+      </label>
       <div id="llm-options" class="field hidden">
         <label for="openai_model">OpenAI 모델</label>
         <select id="openai_model" name="openai_model">
@@ -1056,12 +1070,6 @@ function renderResult(d, elapsedMs) {
     <div class="stat-card"><div class="stat-label">소요시간</div><div class="stat-value c-green">${elapsedSec != null ? fmtDur(elapsedSec) : "—"}</div></div>
   </div>`;
 
-  html += `<div class="meta">
-    <div class="metric"><span>전사 시간</span>${fmtSeconds(timing.transcribe_seconds)}</div>
-    <div class="metric"><span>분석 시간</span>${fmtSeconds(timing.analysis_seconds)}</div>
-    <div class="metric"><span>전체 시간</span>${fmtSeconds(timing.total_seconds)}</div>
-  </div>`;
-
   if (d.mode === "full_pipeline") {
     html += `<div class="summary-card">
       <div class="summary-title">${esc(d.lecture_title || "강의 요약")}</div>
@@ -1093,6 +1101,7 @@ function renderResult(d, elapsedMs) {
     }
   }
 
+  if (d.show_transcript) {
   const segs = d.transcript_preview || [];
   html += `<div class="section-heading">전사 전체 (${segs.length}개 구간)</div>`;
   if (segs.length) {
@@ -1106,6 +1115,14 @@ function renderResult(d, elapsedMs) {
     html += `</div>`;
   } else {
     html += `<div class="empty"><div class="empty-text">표시할 segment가 없습니다.</div></div>`;
+  }
+
+  } else {
+    html += `<div class="section-heading">전사</div>
+      <div class="empty">
+        <div class="empty-text">전사 화면 표시가 꺼져 있습니다.</div>
+        <div class="empty-sub">전체 전사는 JSON 열기에서 확인할 수 있습니다.</div>
+      </div>`;
   }
 
   resultBody.innerHTML = html;
