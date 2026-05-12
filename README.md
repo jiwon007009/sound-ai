@@ -1,4 +1,4 @@
-# lecture-ai
+# Tilon Lecture AI
 
 강의 영상 1개를 입력하면 `WhisperX`로 전사하고, timestamp가 포함된 `JSON`을 생성하는 1차 MVP입니다.
 
@@ -22,7 +22,7 @@
 ## 폴더 구조
 
 ```text
-lecture-ai/
+sound-ai/
 ├─ data/
 │  ├─ input/
 │  ├─ audio/

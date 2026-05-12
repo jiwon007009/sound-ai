@@ -125,7 +125,7 @@ def run_analyze_phase(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="lecture-ai: video → transcript → analysis → report"
+        description="Tilon Lecture AI: video → transcript → analysis → report"
     )
 
     # Phase control

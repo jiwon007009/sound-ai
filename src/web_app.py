@@ -73,7 +73,7 @@ def field_value(form: cgi.FieldStorage, name: str, default: str = "") -> str:
 
 
 class LectureAIHandler(BaseHTTPRequestHandler):
-    server_version = "lecture-ai/0.2"
+    server_version = "tilon-lecture-ai/0.2"
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -90,6 +90,16 @@ class LectureAIHandler(BaseHTTPRequestHandler):
                 self.send_json({"error": "Result file not found."}, HTTPStatus.NOT_FOUND)
                 return
             self.send_json(read_json(output_path))
+            return
+
+        if parsed.path == "/video":
+            params = parse_qs(parsed.query)
+            file_name = safe_name(params.get("file", [""])[0], "")
+            target = INPUT_DIR / file_name
+            if not file_name or not target.exists():
+                self.send_json({"error": "Video not found."}, HTTPStatus.NOT_FOUND)
+                return
+            self._serve_video(target)
             return
 
         if parsed.path == "/download":
@@ -196,9 +206,15 @@ class LectureAIHandler(BaseHTTPRequestHandler):
             initial_prompt=initial_prompt,
             hotwords=hotwords,
             enhance_audio=enhance_audio,
-            keep_media=False,
+            keep_media=True,
         )
         transcribe_seconds = time.perf_counter() - transcribe_started
+
+        video_exts = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"}
+        saved_video = next(
+            (f for f in INPUT_DIR.glob(f"{stem}.*") if f.suffix.lower() in video_exts),
+            None,
+        )
 
         transcript_data = read_json(transcript_path)
         segments = transcript_data.get("segments", [])
@@ -213,6 +229,7 @@ class LectureAIHandler(BaseHTTPRequestHandler):
             ],
             "segment_count": len(segments),
             "language": transcript_data.get("language"),
+            "video_url": f"/video?file={html.escape(saved_video.name)}" if saved_video else None,
             "timing": {
                 "transcribe_seconds": round(transcribe_seconds, 1),
                 "analysis_seconds": None,
@@ -275,6 +292,44 @@ class LectureAIHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _serve_video(self, path: Path) -> None:
+        file_size = path.stat().st_size
+        mime = mimetypes.guess_type(path.name)[0] or "video/mp4"
+        range_header = self.headers.get("Range", "")
+        if range_header.startswith("bytes="):
+            parts = range_header[6:].split("-", 1)
+            start = int(parts[0]) if parts[0] else 0
+            end = int(parts[1]) if len(parts) > 1 and parts[1] else file_size - 1
+            end = min(end, file_size - 1)
+            length = end - start + 1
+            self.send_response(HTTPStatus.PARTIAL_CONTENT)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Accept-Ranges", "bytes")
+            self.end_headers()
+            with path.open("rb") as f:
+                f.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = f.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        else:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(file_size))
+            self.send_header("Accept-Ranges", "bytes")
+            self.end_headers()
+            with path.open("rb") as f:
+                while True:
+                    chunk = f.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+
     def log_message(self, format: str, *args: object) -> None:
         print(f"[web] {self.address_string()} - {format % args}")
 
@@ -284,7 +339,7 @@ INDEX_HTML = """<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Lecture AI</title>
+  <title>Tilon Lecture AI</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,400;0,14..32,500;0,14..32,600;0,14..32,700&display=swap" rel="stylesheet">
@@ -713,7 +768,7 @@ INDEX_HTML = """<!doctype html>
       border-radius: var(--radius-sm);
       padding: 9px 12px;
       display: grid;
-      grid-template-columns: 106px 1fr;
+      grid-template-columns: 106px 1fr auto;
       gap: 10px;
       align-items: start;
     }
@@ -773,12 +828,103 @@ INDEX_HTML = """<!doctype html>
       white-space: pre-wrap;
     }
 
+    /* VIDEO PLAYER */
+    .video-section { margin-bottom: 16px; }
+    .video-player {
+      width: 100%; max-height: 55vh;
+      border-radius: var(--radius-sm);
+      background: #000; display: block;
+    }
+
+    /* TWO-COLUMN LAYOUT */
+    .result-main {
+      display: grid;
+      grid-template-columns: 1fr 300px;
+      gap: 16px;
+      align-items: start;
+    }
+
+    /* BOOKMARKS PANEL */
+    .bookmarks-panel {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+      position: sticky;
+      top: 72px;
+      background: var(--white);
+    }
+    .bookmarks-panel-header {
+      padding: 10px 14px;
+      display: flex; align-items: center; justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+    }
+    .bookmarks-panel-title {
+      font-size: 11px; font-weight: 700; letter-spacing: 0.05em;
+      text-transform: uppercase; color: var(--text-subtle);
+    }
+    .bookmarks-export-btn {
+      background: none; border: 1px solid var(--border);
+      border-radius: 4px; padding: 2px 8px;
+      font: inherit; font-size: 11px; color: var(--text-muted); cursor: pointer;
+    }
+    .bookmarks-export-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .bookmarks-list { max-height: 420px; overflow-y: auto; }
+    .bookmark-item {
+      padding: 10px 12px; border-bottom: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .bookmark-item:last-child { border-bottom: none; }
+    .bookmark-item-top { display: flex; align-items: center; gap: 6px; }
+    .bookmark-time-btn {
+      font-size: 12px; font-weight: 700; color: var(--accent);
+      background: none; border: none; cursor: pointer; padding: 0;
+      font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0;
+    }
+    .bookmark-time-btn:hover { text-decoration: underline; }
+    .bookmark-label-input {
+      flex: 1; font: inherit; font-size: 11px;
+      border: 1px solid var(--border); border-radius: 4px;
+      padding: 2px 6px; color: var(--text); background: var(--white); min-width: 0;
+    }
+    .bookmark-label-input:focus { outline: none; border-color: var(--border-focus); }
+    .bookmark-label-input::placeholder { color: var(--text-subtle); }
+    .bookmark-del-btn {
+      background: none; border: none; cursor: pointer;
+      color: var(--text-subtle); font-size: 16px; line-height: 1; padding: 0 2px; flex-shrink: 0;
+    }
+    .bookmark-del-btn:hover { color: var(--red); }
+    .bookmark-preview {
+      font-size: 11px; color: var(--text-subtle); line-height: 1.4;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .bookmarks-empty {
+      padding: 24px 16px; text-align: center;
+      font-size: 12px; color: var(--text-subtle); line-height: 1.6;
+    }
+
+    /* SEGMENT — bookmark button & click-to-seek */
+    .seg-time-link {
+      background: none; border: none; cursor: pointer;
+      color: var(--text-subtle); font: inherit; font-size: 11px;
+      font-variant-numeric: tabular-nums; text-align: left; padding: 0; line-height: 1.5;
+    }
+    .seg-time-link:hover { color: var(--accent); }
+    .seg-bookmark-btn {
+      background: none; border: none; cursor: pointer;
+      color: var(--border); font-size: 13px; padding: 0 2px;
+      transition: color 0.15s; align-self: center;
+    }
+    .seg-bookmark-btn:hover, .seg-bookmark-btn.bookmarked { color: var(--accent); }
+    .segment.active-seg { border-color: var(--accent); background: var(--accent-light); }
+
     @media (max-width: 860px) {
       .form-card { flex-direction: column; }
       .form-sep { width: auto; height: 1px; margin: 0 12px; }
       .form-action { width: auto; }
       .stats-grid, .loading-stats { grid-template-columns: 1fr 1fr; }
       .moment-card { grid-template-columns: 1fr; }
+      .result-main { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -809,7 +955,7 @@ INDEX_HTML = """<!doctype html>
           </defs>
         </svg>
       </div>
-      Lecture AI
+      Tilon Lecture AI
     </a>
     <div class="nav-right">
       <span class="nav-badge">beta</span>
@@ -966,6 +1112,10 @@ let videoDuration = null;
 let submitTime = null;
 let latestResult = null;
 let latestElapsedMs = null;
+let bookmarks = [];
+let bookmarkIdCounter = 0;
+let currentVideoEl = null;
+let activeSegIndex = -1;
 
 function setStatus(text, state) {
   pillText.textContent = text;
@@ -1001,6 +1151,10 @@ form.addEventListener("submit", async (e) => {
   resultControls.classList.add("hidden");
   latestResult = null;
   latestElapsedMs = null;
+  bookmarks = [];
+  bookmarkIdCounter = 0;
+  activeSegIndex = -1;
+  currentVideoEl = null;
   setStatus("처리 중...", "active");
   submitTime = Date.now();
   const isFull = fullPipelineCb.checked;
@@ -1072,6 +1226,108 @@ function getStage(pct, hasUrl, isFull) {
   return "강의 요약 및 보고서 생성 중";
 }
 
+function seekVideo(time) {
+  if (currentVideoEl) { currentVideoEl.currentTime = time; currentVideoEl.play(); }
+}
+
+function addBookmark(start, end, text) {
+  const id = ++bookmarkIdCounter;
+  bookmarks.push({ id, start, end, text, label: "" });
+  const btn = resultBody.querySelector(`.seg-bookmark-btn[data-start="${start}"]`);
+  if (btn) btn.classList.add("bookmarked");
+  renderBookmarks();
+}
+
+function removeBookmark(id) {
+  const bm = bookmarks.find(b => b.id === id);
+  bookmarks = bookmarks.filter(b => b.id !== id);
+  if (bm) {
+    const btn = resultBody.querySelector(`.seg-bookmark-btn[data-start="${bm.start}"]`);
+    if (btn) btn.classList.remove("bookmarked");
+  }
+  renderBookmarks();
+}
+
+function renderBookmarks() {
+  const container = document.getElementById("bookmarks-list");
+  if (!container) return;
+  if (!bookmarks.length) {
+    container.innerHTML = `<div class="bookmarks-empty">세그먼트의 🔖 버튼을<br>클릭해서 태그를 추가하세요</div>`;
+    return;
+  }
+  container.innerHTML = bookmarks.map(bm => `
+    <div class="bookmark-item">
+      <div class="bookmark-item-top">
+        <button class="bookmark-time-btn" data-time="${bm.start}">${fmtTime(bm.start)}</button>
+        <input class="bookmark-label-input" type="text" placeholder="태그 이름..." value="${esc(bm.label)}" data-id="${bm.id}">
+        <button class="bookmark-del-btn" data-del="${bm.id}">×</button>
+      </div>
+      <div class="bookmark-preview">${esc(bm.text)}</div>
+    </div>
+  `).join("");
+}
+
+function exportBookmarks() {
+  if (!bookmarks.length) return;
+  const rows = [["ID","Start(s)","End(s)","Label","Text"]];
+  for (const bm of bookmarks) rows.push([bm.id, bm.start, bm.end, bm.label, bm.text]);
+  const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g,'""')}"`).join(",")).join("\\n");
+  const a = document.createElement("a");
+  a.href = "data:text/csv;charset=utf-8," + encodeURIComponent(csv);
+  a.download = "bookmarks.csv";
+  a.click();
+}
+
+function setupVideoPlayer(videoEl) {
+  currentVideoEl = videoEl;
+  videoEl.addEventListener("timeupdate", () => {
+    const t = videoEl.currentTime;
+    const allSegs = resultBody.querySelectorAll(".segment[data-start]");
+    let found = -1;
+    allSegs.forEach((el, i) => {
+      if (t >= parseFloat(el.dataset.start) && t < parseFloat(el.dataset.end)) found = i;
+    });
+    if (found !== activeSegIndex) {
+      allSegs.forEach((el, i) => el.classList.toggle("active-seg", i === found));
+      activeSegIndex = found;
+      if (found >= 0) allSegs[found].scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  });
+}
+
+function buildTranscriptHtml(d, hasVideo) {
+  if (!resultTranscriptToggle.checked) {
+    return `<div><div class="section-heading">전사</div>
+      <div class="empty">
+        <div class="empty-text">전사 화면 표시가 꺼져 있습니다.</div>
+        <div class="empty-sub">전체 전사는 JSON 열기에서 확인할 수 있습니다.</div>
+      </div></div>`;
+  }
+  const segs = d.transcript_preview || [];
+  let h = `<div><div class="section-heading">전사 전체 (${segs.length}개 구간)</div>`;
+  if (segs.length) {
+    h += `<div class="transcript-scroll">`;
+    for (const s of segs) {
+      const timeEl = hasVideo
+        ? `<button class="seg-time-link" data-time="${s.start}">${fmtTime2(s.start)} → ${fmtTime2(s.end)}</button>`
+        : `${fmtTime2(s.start)} → ${fmtTime2(s.end)}`;
+      const bookmarkBtn = hasVideo
+        ? `<button class="seg-bookmark-btn" data-start="${s.start}" data-end="${s.end}" data-text="${esc(s.text)}">🔖</button>`
+        : "";
+      h += `<div class="segment" data-start="${s.start}" data-end="${s.end}">
+        <div class="seg-time">${timeEl}</div>
+        <div class="seg-text">${esc(s.text)}</div>
+        ${bookmarkBtn}
+      </div>`;
+    }
+    h += `</div>`;
+  } else {
+    h += `<div class="empty"><div class="empty-text">표시할 segment가 없습니다.</div></div>`;
+  }
+  h += `</div>`;
+  return h;
+}
+
 function renderResult(d, elapsedMs) {
   if (d.paths && d.paths.transcript) {
     jsonLink.href = d.transcript_url;
@@ -1081,6 +1337,7 @@ function renderResult(d, elapsedMs) {
   const timing = d.timing || {};
   const elapsedSec = timing.total_seconds != null ? Math.round(timing.total_seconds) : (elapsedMs != null ? Math.floor(elapsedMs / 1000) : null);
   const modeLabel = d.mode === "full_pipeline" ? "전체 분석" : "전사만";
+  const hasVideo = !!d.video_url;
 
   let html = `<div class="stats-grid">
     <div class="stat-card"><div class="stat-label">언어</div><div class="stat-value c-accent">${esc(d.language || "—")}</div></div>
@@ -1089,22 +1346,28 @@ function renderResult(d, elapsedMs) {
     <div class="stat-card"><div class="stat-label">소요시간</div><div class="stat-value c-green">${elapsedSec != null ? fmtDur(elapsedSec) : "—"}</div></div>
   </div>`;
 
+  if (hasVideo) {
+    html += `<div class="video-section"><video class="video-player" id="result-video" controls src="${d.video_url}"></video></div>`;
+  }
+
+  let pipelineHtml = "";
   if (d.mode === "full_pipeline") {
-    html += `<div class="summary-card">
+    pipelineHtml += `<div class="summary-card">
       <div class="summary-title">${esc(d.lecture_title || "강의 요약")}</div>
       <div class="summary-text">${esc(d.overall_summary || "")}</div>
     </div>`;
-
     if (d.key_concepts && d.key_concepts.length) {
-      html += `<div class="tags">${d.key_concepts.map(c => `<span class="tag">${esc(c)}</span>`).join("")}</div>`;
+      pipelineHtml += `<div class="tags">${d.key_concepts.map(c => `<span class="tag">${esc(c)}</span>`).join("")}</div>`;
     }
-
     if (d.key_moments && d.key_moments.length) {
-      html += `<div class="section-heading">핵심 구간</div><div class="moments-list">`;
+      pipelineHtml += `<div class="section-heading">핵심 구간</div><div class="moments-list">`;
       for (const m of d.key_moments) {
         const score = m.importance_score || 0;
-        html += `<div class="moment-card">
-          <div class="moment-time">${fmtTime(m.start)}</div>
+        const timeEl = hasVideo
+          ? `<button class="seg-time-link" data-time="${m.start}" style="font-size:13px;font-weight:700;color:var(--accent)">${fmtTime(m.start)}</button>`
+          : fmtTime(m.start);
+        pipelineHtml += `<div class="moment-card">
+          <div class="moment-time">${timeEl}</div>
           <div class="moment-body">
             <div class="moment-title">${esc(m.title || "")}</div>
             <div class="moment-reason">${esc(m.reason || "")}</div>
@@ -1112,40 +1375,72 @@ function renderResult(d, elapsedMs) {
           <div class="score-badge">${score.toFixed(2)}</div>
         </div>`;
       }
-      html += `</div>`;
+      pipelineHtml += `</div>`;
     }
-
     if (d.report_download) {
-      html += `<a href="${d.report_download}" class="download-btn">⬇ Markdown 보고서 다운로드</a>`;
+      pipelineHtml += `<a href="${d.report_download}" class="download-btn">⬇ Markdown 보고서 다운로드</a>`;
     }
   }
 
-  if (resultTranscriptToggle.checked) {
-    const segs = d.transcript_preview || [];
-  html += `<div class="section-heading">전사 전체 (${segs.length}개 구간)</div>`;
-  if (segs.length) {
-    html += `<div class="transcript-scroll">`;
-    for (const s of segs) {
-      html += `<div class="segment">
-        <div class="seg-time">${fmtTime2(s.start)} → ${fmtTime2(s.end)}</div>
-        <div class="seg-text">${esc(s.text)}</div>
-      </div>`;
-    }
-    html += `</div>`;
-  } else {
-    html += `<div class="empty"><div class="empty-text">표시할 segment가 없습니다.</div></div>`;
-  }
+  const transcriptHtml = buildTranscriptHtml(d, hasVideo);
+  const bookmarksPanelHtml = `<div class="bookmarks-panel">
+    <div class="bookmarks-panel-header">
+      <span class="bookmarks-panel-title">태그 목록</span>
+      <button class="bookmarks-export-btn" id="export-btn">CSV 내보내기</button>
+    </div>
+    <div class="bookmarks-list" id="bookmarks-list"></div>
+  </div>`;
 
+  if (hasVideo) {
+    html += `<div class="result-main">${transcriptHtml}${bookmarksPanelHtml}</div>`;
+    html += pipelineHtml;
   } else {
-    html += `<div class="section-heading">전사</div>
-      <div class="empty">
-        <div class="empty-text">전사 화면 표시가 꺼져 있습니다.</div>
-        <div class="empty-sub">전체 전사는 JSON 열기에서 확인할 수 있습니다.</div>
-      </div>`;
+    html += pipelineHtml;
+    html += transcriptHtml;
   }
 
   resultBody.innerHTML = html;
+
+  renderBookmarks();
+  for (const bm of bookmarks) {
+    const btn = resultBody.querySelector(`.seg-bookmark-btn[data-start="${bm.start}"]`);
+    if (btn) btn.classList.add("bookmarked");
+  }
+
+  const videoEl = document.getElementById("result-video");
+  if (videoEl) setupVideoPlayer(videoEl);
+
+  const exportBtn = document.getElementById("export-btn");
+  if (exportBtn) exportBtn.addEventListener("click", exportBookmarks);
 }
+
+resultBody.addEventListener("click", (e) => {
+  const timeLink = e.target.closest(".seg-time-link");
+  if (timeLink) { seekVideo(parseFloat(timeLink.dataset.time)); return; }
+  const bmBtn = e.target.closest(".seg-bookmark-btn");
+  if (bmBtn) {
+    const start = parseFloat(bmBtn.dataset.start);
+    const end = parseFloat(bmBtn.dataset.end);
+    const text = bmBtn.dataset.text || "";
+    const existing = bookmarks.find(b => b.start === start);
+    if (existing) removeBookmark(existing.id);
+    else addBookmark(start, end, text);
+    return;
+  }
+  const timeBtn = e.target.closest(".bookmark-time-btn");
+  if (timeBtn) { seekVideo(parseFloat(timeBtn.dataset.time)); return; }
+  const delBtn = e.target.closest("[data-del]");
+  if (delBtn) { removeBookmark(parseInt(delBtn.dataset.del, 10)); return; }
+});
+
+resultBody.addEventListener("input", (e) => {
+  const input = e.target.closest(".bookmark-label-input");
+  if (input) {
+    const id = parseInt(input.dataset.id, 10);
+    const bm = bookmarks.find(b => b.id === id);
+    if (bm) bm.label = input.value;
+  }
+});
 
 function fmtTime(sec) {
   if (typeof sec !== "number") return "—";
@@ -1175,7 +1470,7 @@ function esc(v) { return String(v).replace(/&/g,"&amp;").replace(/</g,"&lt;").re
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Run the lecture-ai web UI.")
+    parser = argparse.ArgumentParser(description="Run the Tilon Lecture AI web UI.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8001)
     return parser
@@ -1185,7 +1480,7 @@ def main() -> None:
     args = build_parser().parse_args()
     ensure_runtime_environment()
     server = ThreadingHTTPServer((args.host, args.port), LectureAIHandler)
-    print(f"lecture-ai UI: http://{args.host}:{args.port}")
+    print(f"Tilon Lecture AI UI: http://{args.host}:{args.port}")
     server.serve_forever()
 
 
