@@ -149,7 +149,6 @@ class LectureAIHandler(BaseHTTPRequestHandler):
         hotwords = field_value(form, "hotwords", "").strip() or None
         enhance_audio = field_value(form, "enhance_audio", "") == "on"
         full_pipeline = field_value(form, "full_pipeline", "") == "on"
-        show_transcript = field_value(form, "show_transcript", "") == "on"
         openai_model = field_value(form, "openai_model", "gpt-4o-mini")
 
         input_url = field_value(form, "input_url", "").strip()
@@ -208,15 +207,10 @@ class LectureAIHandler(BaseHTTPRequestHandler):
             "mode": "transcribe_only",
             "paths": {"transcript": str(transcript_path.relative_to(ROOT_DIR))},
             "transcript_url": f"/result?file={html.escape(transcript_path.name)}",
-            "show_transcript": show_transcript,
-            "transcript_preview": (
-                [
-                    {"start": s.get("start"), "end": s.get("end"), "text": str(s.get("text", "")).strip()}
-                    for s in segments
-                ]
-                if show_transcript
-                else []
-            ),
+            "transcript_preview": [
+                {"start": s.get("start"), "end": s.get("end"), "text": str(s.get("text", "")).strip()}
+                for s in segments
+            ],
             "segment_count": len(segments),
             "language": transcript_data.get("language"),
             "timing": {
@@ -567,6 +561,16 @@ INDEX_HTML = """<!doctype html>
       padding: 16px 20px;
       border-bottom: 1px solid var(--border);
     }
+    .result-controls {
+      padding: 12px 20px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+    }
+    .result-controls .toggle-row {
+      max-width: 320px;
+      background: var(--white);
+      margin-left: auto;
+    }
     .result-title { font-size: 15px; font-weight: 700; letter-spacing: -0.3px; }
     .btn-sm {
       display: inline-flex;
@@ -848,10 +852,8 @@ INDEX_HTML = """<!doctype html>
         <div class="field">
           <label for="model">모델</label>
           <select id="model" name="model">
-            <option value="tiny">tiny</option>
             <option value="base">base</option>
             <option value="small" selected>small</option>
-            <option value="medium">medium</option>
             <option value="large-v3">large-v3</option>
           </select>
         </div>
@@ -899,14 +901,6 @@ INDEX_HTML = """<!doctype html>
         <input id="full_pipeline" name="full_pipeline" type="checkbox" class="toggle-cb">
         <div class="toggle-switch"></div>
       </label>
-      <label class="toggle-row">
-        <div class="toggle-left">
-          <div class="toggle-title">전사 보기</div>
-          <div class="toggle-sub">결과 화면에 전사 문단 표시</div>
-        </div>
-        <input id="show_transcript" name="show_transcript" type="checkbox" class="toggle-cb" checked>
-        <div class="toggle-switch"></div>
-      </label>
       <div id="llm-options" class="field hidden">
         <label for="openai_model">OpenAI 모델</label>
         <select id="openai_model" name="openai_model">
@@ -930,6 +924,16 @@ INDEX_HTML = """<!doctype html>
       <div class="result-title">결과</div>
       <a id="json-link" href="#" target="_blank" class="btn-sm hidden">JSON 열기</a>
     </div>
+    <div id="result-controls" class="result-controls hidden">
+      <label class="toggle-row">
+        <div class="toggle-left">
+          <div class="toggle-title">전사 보기</div>
+          <div class="toggle-sub">결과 화면에 전사 문단 표시</div>
+        </div>
+        <input id="result_transcript_toggle" type="checkbox" class="toggle-cb" checked>
+        <div class="toggle-switch"></div>
+      </label>
+    </div>
     <div id="result-body">
       <div class="empty">
         <div class="empty-icon">🎙️</div>
@@ -945,6 +949,8 @@ INDEX_HTML = """<!doctype html>
 const form = document.querySelector("#run-form");
 const btn = document.querySelector("#submit-btn");
 const resultBody = document.querySelector("#result-body");
+const resultControls = document.querySelector("#result-controls");
+const resultTranscriptToggle = document.querySelector("#result_transcript_toggle");
 const jsonLink = document.querySelector("#json-link");
 const videoInput = document.querySelector("#video_file");
 const inputUrl = document.querySelector("#input_url");
@@ -958,6 +964,8 @@ const pillDot = document.querySelector("#pill-dot");
 const pillText = document.querySelector("#pill-text");
 let videoDuration = null;
 let submitTime = null;
+let latestResult = null;
+let latestElapsedMs = null;
 
 function setStatus(text, state) {
   pillText.textContent = text;
@@ -982,10 +990,17 @@ fullPipelineCb.addEventListener("change", () => {
   llmOptions.classList.toggle("hidden", !fullPipelineCb.checked);
 });
 
+resultTranscriptToggle.addEventListener("change", () => {
+  if (latestResult) renderResult(latestResult, latestElapsedMs);
+});
+
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
   btn.disabled = true;
   jsonLink.classList.add("hidden");
+  resultControls.classList.add("hidden");
+  latestResult = null;
+  latestElapsedMs = null;
   setStatus("처리 중...", "active");
   submitTime = Date.now();
   const isFull = fullPipelineCb.checked;
@@ -995,7 +1010,11 @@ form.addEventListener("submit", async (e) => {
     const resp = await fetch("/run", { method: "POST", body: new FormData(form) });
     const data = await resp.json();
     if (!resp.ok || !data.ok) throw new Error(data.error || "실행 실패");
-    renderResult(data, Date.now() - submitTime);
+    latestResult = data;
+    latestElapsedMs = Date.now() - submitTime;
+    resultTranscriptToggle.checked = true;
+    resultControls.classList.remove("hidden");
+    renderResult(data, latestElapsedMs);
     setStatus("완료", "active");
   } catch (err) {
     setStatus("오류", "error");
@@ -1008,7 +1027,7 @@ form.addEventListener("submit", async (e) => {
 
 function startLoading(isFull) {
   const start = Date.now();
-  const modelFactor = { tiny: 0.35, base: 0.6, small: 1.0, medium: 1.8, "large-v3": 3.2 }[modelSel.value] || 1.0;
+  const modelFactor = { base: 0.6, small: 1.0, "large-v3": 3.2 }[modelSel.value] || 1.0;
   const accFactor = { fast: 0.75, balanced: 1.0, accurate: 1.35 }[accuracySel.value] || 1.0;
   const hasUrl = inputUrl.value.trim().length > 0;
   const baseSec = videoDuration ? Math.max(45, Math.round(videoDuration * modelFactor * accFactor + 30)) : null;
@@ -1101,8 +1120,8 @@ function renderResult(d, elapsedMs) {
     }
   }
 
-  if (d.show_transcript) {
-  const segs = d.transcript_preview || [];
+  if (resultTranscriptToggle.checked) {
+    const segs = d.transcript_preview || [];
   html += `<div class="section-heading">전사 전체 (${segs.length}개 구간)</div>`;
   if (segs.length) {
     html += `<div class="transcript-scroll">`;
