@@ -124,6 +124,7 @@ class LectureAIHandler(BaseHTTPRequestHandler):
             )
 
     def _handle_run(self) -> None:
+        request_started = time.perf_counter()
         content_length = int(self.headers.get("Content-Length", "0"))
         if content_length > MAX_UPLOAD_BYTES:
             self.send_json({"ok": False, "error": "Upload is larger than 2GB."}, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
@@ -181,6 +182,7 @@ class LectureAIHandler(BaseHTTPRequestHandler):
         report_path = OUTPUT_DIR / f"{stem}_report.md"
 
         # Phase 1: Transcription
+        transcribe_started = time.perf_counter()
         run_transcribe_phase(
             video_path=video_path,
             audio_path=audio_path,
@@ -196,6 +198,7 @@ class LectureAIHandler(BaseHTTPRequestHandler):
             enhance_audio=enhance_audio,
             keep_media=False,
         )
+        transcribe_seconds = time.perf_counter() - transcribe_started
 
         transcript_data = read_json(transcript_path)
         segments = transcript_data.get("segments", [])
@@ -210,6 +213,11 @@ class LectureAIHandler(BaseHTTPRequestHandler):
             ],
             "segment_count": len(segments),
             "language": transcript_data.get("language"),
+            "timing": {
+                "transcribe_seconds": round(transcribe_seconds, 1),
+                "analysis_seconds": None,
+                "total_seconds": None,
+            },
         }
 
         # Phase 2-5: Full analysis
@@ -218,6 +226,7 @@ class LectureAIHandler(BaseHTTPRequestHandler):
                 self.send_json({"ok": False, "error": "OPENAI_API_KEY가 설정되지 않았습니다."}, HTTPStatus.BAD_REQUEST)
                 return
 
+            analysis_started = time.perf_counter()
             run_analyze_phase(
                 transcript_path=transcript_path,
                 chunks_path=chunks_path,
@@ -226,6 +235,7 @@ class LectureAIHandler(BaseHTTPRequestHandler):
                 report_path=report_path,
                 openai_model=openai_model,
             )
+            analysis_seconds = time.perf_counter() - analysis_started
 
             summary_data = read_json(summary_path)
             analysis_data = read_json(analysis_path)
@@ -243,6 +253,9 @@ class LectureAIHandler(BaseHTTPRequestHandler):
             response_payload["key_concepts"] = summary_data.get("key_concepts", [])
             response_payload["key_moments"] = summary_data.get("key_moments", [])
             response_payload["chunk_count"] = len(analysis_data.get("analysis", []))
+            response_payload["timing"]["analysis_seconds"] = round(analysis_seconds, 1)
+
+        response_payload["timing"]["total_seconds"] = round(time.perf_counter() - request_started, 1)
 
         self.send_json(response_payload)
 
@@ -535,12 +548,19 @@ function renderResult(d) {
   }
 
   let html = "";
+  const timing = d.timing || {};
 
   // Meta row
   html += `<div class="meta">
     <div class="metric"><span>언어</span>${esc(d.language || "-")}</div>
     <div class="metric"><span>Segments</span>${d.segment_count ?? 0}</div>
     <div class="metric"><span>모드</span>${d.mode === "full_pipeline" ? "전체 분석" : "전사만"}</div>
+  </div>`;
+
+  html += `<div class="meta">
+    <div class="metric"><span>전사 시간</span>${fmtSeconds(timing.transcribe_seconds)}</div>
+    <div class="metric"><span>분석 시간</span>${fmtSeconds(timing.analysis_seconds)}</div>
+    <div class="metric"><span>전체 시간</span>${fmtSeconds(timing.total_seconds)}</div>
   </div>`;
 
   if (d.mode === "full_pipeline") {
@@ -601,6 +621,14 @@ function fmtTime2(sec) {
   if (typeof sec !== "number") return "-";
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = (sec % 60).toFixed(1);
   return h > 0 ? `${pad(h)}:${pad(m)}:${String(s).padStart(4,"0")}` : `${pad(m)}:${String(s).padStart(4,"0")}`;
+}
+function fmtSeconds(sec) {
+  if (typeof sec !== "number") return "-";
+  const rounded = Math.round(sec);
+  const h = Math.floor(rounded / 3600), m = Math.floor((rounded % 3600) / 60), s = rounded % 60;
+  if (h > 0) return `${h}시간 ${m}분 ${s}초`;
+  if (m > 0) return `${m}분 ${s}초`;
+  return `${s}초`;
 }
 function fmtDur(sec) { const m = Math.floor(sec/60), s = sec%60; return m > 0 ? `${m}분 ${String(s).padStart(2,"0")}초` : `${s}초`; }
 function pad(n) { return String(n).padStart(2, "0"); }
