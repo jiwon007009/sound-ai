@@ -68,7 +68,7 @@ def transcribe(
         raise FileNotFoundError(f"Input audio not found: {audio_path}")
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    compute_type = "float16" if device == "cuda" else "int8"
+    compute_type = "int8_float16" if device == "cuda" else "int8"
     preset = ACCURACY_PRESETS.get(accuracy, ACCURACY_PRESETS["balanced"])
 
     asr_options = {

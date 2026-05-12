@@ -284,91 +284,542 @@ INDEX_HTML = """<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>lecture-ai 테스트</title>
+  <title>Lecture AI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,400;0,14..32,500;0,14..32,600;0,14..32,700&display=swap" rel="stylesheet">
   <style>
     :root {
-      --ink: #1e2329; --muted: #64707d; --line: #d9dee5;
-      --panel: #ffffff; --page: #f4f6f8;
-      --accent: #0d7f7a; --accent-dark: #095c58; --error: #a43131;
-      --star: #c9860a;
+      --bg: #f5f6fa;
+      --white: #ffffff;
+      --border: #e5e7eb;
+      --border-focus: #6366f1;
+      --text: #111827;
+      --text-muted: #6b7280;
+      --text-subtle: #9ca3af;
+      --accent: #6366f1;
+      --accent-dark: #4f46e5;
+      --accent-light: #eef2ff;
+      --green: #059669;
+      --green-light: #ecfdf5;
+      --red: #dc2626;
+      --red-light: #fef2f2;
+      --shadow-sm: 0 1px 3px rgba(0,0,0,.06), 0 1px 2px rgba(0,0,0,.04);
+      --shadow: 0 4px 6px -1px rgba(0,0,0,.07), 0 2px 4px -1px rgba(0,0,0,.04);
+      --radius: 10px;
+      --radius-sm: 7px;
     }
-    * { box-sizing: border-box; }
-    body { margin: 0; background: var(--page); color: var(--ink); font-family: Arial, "Malgun Gothic", sans-serif; font-size: 15px; }
-    main { max-width: 1100px; margin: 0 auto; padding: 32px 20px; }
-    header { display: flex; align-items: end; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
-    h1 { margin: 0; font-size: 28px; font-weight: 700; }
-    h2 { margin: 0 0 12px; font-size: 18px; }
-    h3 { margin: 16px 0 8px; font-size: 15px; }
-    .status { min-height: 22px; color: var(--muted); text-align: right; }
-    .workspace { display: grid; grid-template-columns: minmax(320px, 400px) 1fr; gap: 18px; align-items: start; }
-    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px; }
-    .results { min-height: 430px; }
-    label { display: block; margin-bottom: 8px; color: #313941; font-weight: 700; }
-    input, select, textarea { width: 100%; min-height: 42px; border: 1px solid var(--line); border-radius: 6px; padding: 9px 10px; color: var(--ink); background: #fff; font: inherit; }
-    input[type="file"] { padding: 8px; }
-    textarea { min-height: 72px; resize: vertical; }
-    .field { margin-bottom: 16px; }
-    .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    .row3 { display: grid; grid-template-columns: 1fr 1fr 90px; gap: 10px; }
-    .check-row { display: flex; align-items: center; gap: 8px; font-weight: 700; color: #313941; }
-    .check-row input[type="checkbox"] { width: auto; min-height: 0; }
-    .divider { border: none; border-top: 1px solid var(--line); margin: 16px 0; }
-    button { width: 100%; min-height: 44px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
-    button:hover { background: var(--accent-dark); }
-    button:disabled { cursor: wait; opacity: 0.65; }
-    .hint { margin-top: 6px; color: var(--muted); font-size: 13px; line-height: 1.4; }
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Inter', -apple-system, "Malgun Gothic", sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    /* NAV */
+    .nav {
+      background: var(--white);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 100;
+    }
+    .nav-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 0 24px;
+      height: 56px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .nav-brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-weight: 700;
+      font-size: 16px;
+      color: var(--text);
+      text-decoration: none;
+      letter-spacing: -0.4px;
+    }
+    .nav-icon {
+      width: 30px; height: 30px;
+      background: var(--accent);
+      border-radius: 7px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 15px;
+    }
+    .nav-right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .nav-badge {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--accent);
+      background: var(--accent-light);
+      border-radius: 999px;
+      padding: 2px 9px;
+    }
+    #status-pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-muted);
+    }
+    .pill-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--border); }
+    .pill-dot.active { background: var(--green); }
+    .pill-dot.error { background: var(--red); }
+
+    /* PAGE WRAPPER */
+    .page {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 24px 24px 60px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    /* FORM CARD — horizontal */
+    .form-card {
+      background: var(--white);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      align-items: stretch;
+    }
+    .form-group {
+      flex: 1;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+    .form-sep {
+      width: 1px;
+      background: var(--border);
+      margin: 12px 0;
+      flex-shrink: 0;
+    }
+    .form-action {
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      flex-shrink: 0;
+      width: 130px;
+    }
+
+    .section-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--text-subtle);
+      margin-bottom: 2px;
+    }
+
+    /* UPLOAD — compact */
+    .upload-zone {
+      border: 1.5px dashed var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+      background: var(--bg);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .upload-zone:hover { border-color: var(--accent); background: var(--accent-light); }
+    .upload-zone.has-file { border-color: var(--green); background: var(--green-light); }
+    .upload-icon { font-size: 16px; flex-shrink: 0; }
+    .upload-text { min-width: 0; text-align: left; }
+    .upload-label { font-size: 12px; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .upload-sub { font-size: 11px; color: var(--text-subtle); }
+    #video_file { display: none; }
+
+    .divider-or {
+      display: flex; align-items: center; gap: 8px;
+      color: var(--text-subtle); font-size: 11px;
+    }
+    .divider-or::before, .divider-or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+
+    /* FIELDS */
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field > label { font-size: 11px; font-weight: 600; color: var(--text-muted); }
+    input[type="url"], input[type="number"], select {
+      width: 100%;
+      background: var(--white);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--text);
+      font: inherit;
+      font-size: 13px;
+      padding: 7px 10px;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+      appearance: none;
+      -webkit-appearance: none;
+    }
+    input[type="url"]:focus, input[type="number"]:focus, select:focus {
+      border-color: var(--border-focus);
+      box-shadow: 0 0 0 3px rgba(99,102,241,0.12);
+    }
+    input::placeholder { color: var(--text-subtle); }
+    select {
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%239ca3af' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 10px center;
+      padding-right: 28px;
+    }
+    .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .row3 { display: grid; grid-template-columns: 1fr 1fr 64px; gap: 8px; }
+
+    /* TOGGLE */
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      user-select: none;
+      transition: border-color 0.15s;
+    }
+    .toggle-row:hover { border-color: var(--accent); }
+    .toggle-left { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+    .toggle-title { font-size: 12px; font-weight: 600; color: var(--text); }
+    .toggle-sub { font-size: 11px; color: var(--text-muted); }
+    .toggle-switch {
+      width: 32px; height: 18px; flex-shrink: 0;
+      background: var(--border);
+      border-radius: 999px;
+      position: relative;
+      transition: background 0.2s;
+    }
+    .toggle-switch::after {
+      content: "";
+      position: absolute;
+      width: 12px; height: 12px;
+      background: #fff;
+      border-radius: 50%;
+      top: 3px; left: 3px;
+      transition: transform 0.2s;
+      box-shadow: 0 1px 3px rgba(0,0,0,.2);
+    }
+    input[type="checkbox"].toggle-cb { display: none; }
+    input[type="checkbox"].toggle-cb:checked + .toggle-switch { background: var(--accent); }
+    input[type="checkbox"].toggle-cb:checked + .toggle-switch::after { transform: translateX(14px); }
+
+    /* SUBMIT */
+    .submit-btn {
+      width: 100%;
+      padding: 10px 8px;
+      background: var(--accent);
+      color: #fff;
+      border: 0;
+      border-radius: var(--radius-sm);
+      font: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.1px;
+      cursor: pointer;
+      transition: background 0.15s, opacity 0.15s;
+      box-shadow: 0 1px 3px rgba(99,102,241,.4);
+      white-space: nowrap;
+    }
+    .submit-btn:hover:not(:disabled) { background: var(--accent-dark); }
+    .submit-btn:disabled { opacity: 0.5; cursor: wait; }
+
+    /* RESULT PANEL */
+    .result-panel {
+      background: var(--white);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-sm);
+      overflow: hidden;
+    }
+    .result-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+    }
+    .result-title { font-size: 15px; font-weight: 700; letter-spacing: -0.3px; }
+    .btn-sm {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      transition: border-color 0.15s, color 0.15s;
+    }
+    .btn-sm:hover { border-color: var(--accent); color: var(--accent); }
     .hidden { display: none !important; }
-    .result-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
-    .btn-sm { display: inline-block; padding: 6px 14px; border-radius: 6px; background: var(--accent); color: #fff; font-size: 13px; font-weight: 700; text-decoration: none; cursor: pointer; }
-    .meta { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }
-    .metric { border: 1px solid var(--line); border-radius: 6px; padding: 10px; background: #fbfcfd; }
-    .metric span { display: block; color: var(--muted); font-size: 12px; margin-bottom: 5px; }
-    .segment { border: 1px solid var(--line); border-radius: 6px; padding: 10px; background: #fff; line-height: 1.45; margin-bottom: 8px; }
-    .time { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
-    .summary-box { background: #f0f9f8; border: 1px solid #b8e0dd; border-radius: 6px; padding: 14px; margin-bottom: 14px; line-height: 1.6; }
-    .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-    .tag { background: #e8f5f4; border: 1px solid #b8e0dd; border-radius: 999px; padding: 3px 10px; font-size: 13px; color: var(--accent-dark); }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 14px; }
-    th { background: #f4f6f8; text-align: left; padding: 8px 10px; border-bottom: 2px solid var(--line); font-size: 12px; color: var(--muted); }
-    td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
-    .star { color: var(--star); }
-    .score-bar { display: inline-block; width: 48px; height: 6px; border-radius: 999px; background: #dce3ea; vertical-align: middle; margin-left: 6px; }
-    .score-fill { height: 100%; border-radius: inherit; background: var(--accent); }
-    .progress { height: 10px; overflow: hidden; border-radius: 999px; background: #dce3ea; }
-    .progress-bar { width: 8%; height: 100%; border-radius: inherit; background: var(--accent); transition: width 0.45s ease; }
-    .loading-panel { border: 1px solid var(--line); border-radius: 6px; padding: 14px; background: #fbfcfd; }
-    .loading-title { margin-bottom: 10px; font-weight: 700; }
-    .loading-meta { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 8px; margin-top: 12px; }
-    .loading-note { margin-top: 12px; color: var(--muted); font-size: 13px; line-height: 1.45; }
-    .error { color: var(--error); white-space: pre-wrap; }
-    pre { max-height: 200px; overflow: auto; margin: 0; border: 1px solid var(--line); border-radius: 6px; padding: 12px; background: #111820; color: #edf4f4; font-size: 12px; line-height: 1.45; white-space: pre-wrap; }
-    .transcript-scroll { max-height: 520px; overflow-y: auto; display: grid; gap: 8px; padding-right: 4px; }
-    @media (max-width: 820px) { header, .workspace { display: block; } .status { text-align: left; margin-top: 8px; } .card { margin-bottom: 14px; } .row2, .row3, .meta, .loading-meta { grid-template-columns: 1fr; } }
+    #result-body { padding: 20px; }
+
+    /* STATS */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+    .stat-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 13px 15px;
+    }
+    .stat-label {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--text-subtle);
+      margin-bottom: 5px;
+    }
+    .stat-value { font-size: 19px; font-weight: 700; letter-spacing: -0.5px; color: var(--text); }
+    .stat-value.c-accent { color: var(--accent); }
+    .stat-value.c-green { color: var(--green); }
+
+    /* SUMMARY */
+    .summary-card {
+      background: var(--accent-light);
+      border: 1px solid rgba(99,102,241,.18);
+      border-radius: var(--radius-sm);
+      padding: 18px;
+      margin-bottom: 14px;
+    }
+    .summary-title { font-size: 15px; font-weight: 700; letter-spacing: -0.3px; margin-bottom: 8px; }
+    .summary-text { color: var(--text-muted); line-height: 1.7; font-size: 13px; }
+
+    /* TAGS */
+    .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; }
+    .tag {
+      background: var(--white);
+      border: 1px solid var(--border);
+      color: var(--accent);
+      border-radius: 999px;
+      padding: 3px 11px;
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    /* SECTION HEADING */
+    .section-heading {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--text-subtle);
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .section-heading::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+
+    /* KEY MOMENTS */
+    .moments-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 22px; }
+    .moment-card {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 13px 15px;
+      display: grid;
+      grid-template-columns: 64px 1fr auto;
+      gap: 12px;
+      align-items: start;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .moment-card:hover { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(99,102,241,.08); }
+    .moment-time { font-size: 13px; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
+    .moment-title { font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 3px; }
+    .moment-reason { font-size: 12px; color: var(--text-muted); line-height: 1.5; }
+    .score-badge {
+      font-size: 12px; font-weight: 700;
+      color: var(--text-muted);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 3px 8px;
+      white-space: nowrap;
+    }
+
+    /* DOWNLOAD */
+    .download-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 16px;
+      background: var(--white);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--text);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      transition: border-color 0.15s, color 0.15s;
+      margin-bottom: 20px;
+    }
+    .download-btn:hover { border-color: var(--green); color: var(--green); }
+
+    /* TRANSCRIPT */
+    .transcript-scroll {
+      display: flex; flex-direction: column; gap: 6px;
+      max-height: 480px; overflow-y: auto; padding-right: 4px;
+    }
+    .transcript-scroll::-webkit-scrollbar { width: 4px; }
+    .transcript-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+    .segment {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 9px 12px;
+      display: grid;
+      grid-template-columns: 106px 1fr;
+      gap: 10px;
+      align-items: start;
+    }
+    .seg-time { font-size: 11px; color: var(--text-subtle); font-variant-numeric: tabular-nums; }
+    .seg-text { font-size: 13px; color: var(--text); line-height: 1.5; }
+
+    /* LOADING */
+    .loading-panel { padding: 28px 0 8px; }
+    .loading-stage {
+      font-size: 15px; font-weight: 600; color: var(--text);
+      margin-bottom: 14px;
+      display: flex; align-items: center; gap: 10px;
+    }
+    .spinner {
+      width: 16px; height: 16px;
+      border: 2.5px solid var(--border);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      flex-shrink: 0;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .progress-track {
+      height: 5px; background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 999px; overflow: hidden; margin-bottom: 20px;
+    }
+    .progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, var(--accent), #818cf8);
+      border-radius: inherit;
+      transition: width 0.5s ease;
+    }
+    .loading-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px; }
+    .loading-stat { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; }
+    .loading-stat-label { font-size: 11px; color: var(--text-subtle); font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; margin-bottom: 4px; }
+    .loading-stat-value { font-size: 16px; font-weight: 700; color: var(--text); }
+    .loading-note { font-size: 12px; color: var(--text-subtle); line-height: 1.5; }
+
+    /* EMPTY */
+    .empty {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      min-height: 340px; gap: 10px; text-align: center;
+    }
+    .empty-icon { font-size: 40px; opacity: 0.25; }
+    .empty-text { font-size: 14px; font-weight: 600; color: var(--text-muted); }
+    .empty-sub { font-size: 13px; color: var(--text-subtle); }
+
+    /* ERROR */
+    .error-panel {
+      background: var(--red-light);
+      border: 1px solid rgba(220,38,38,.2);
+      border-radius: var(--radius-sm);
+      padding: 14px 16px;
+      color: var(--red);
+      font-size: 13px;
+      white-space: pre-wrap;
+    }
+
+    @media (max-width: 860px) {
+      .form-card { flex-direction: column; }
+      .form-sep { width: auto; height: 1px; margin: 0 12px; }
+      .form-action { width: auto; }
+      .stats-grid, .loading-stats { grid-template-columns: 1fr 1fr; }
+      .moment-card { grid-template-columns: 1fr; }
+    }
   </style>
 </head>
 <body>
-<main>
-  <header>
-    <h1>lecture-ai 테스트</h1>
-    <div id="status" class="status">대기 중</div>
-  </header>
 
-  <div class="workspace">
-    <form id="run-form" class="card">
-      <div class="field">
-        <label for="video_file">파일 업로드</label>
-        <input id="video_file" name="video_file" type="file" accept="video/*,.mp4,.mov,.mkv,.webm">
+<nav class="nav">
+  <div class="nav-inner">
+    <a class="nav-brand" href="#">
+      <div class="nav-icon">🎓</div>
+      Lecture AI
+    </a>
+    <div class="nav-right">
+      <span class="nav-badge">beta</span>
+      <div id="status-pill">
+        <div class="pill-dot" id="pill-dot"></div>
+        <span id="pill-text">대기 중</span>
       </div>
+    </div>
+  </div>
+</nav>
 
+<div class="page">
+
+  <form id="run-form" class="form-card">
+
+    <!-- 입력 -->
+    <div class="form-group">
+      <div class="section-label">입력</div>
+      <label for="video_file" class="upload-zone" id="upload-zone">
+        <div class="upload-icon">📂</div>
+        <div class="upload-text">
+          <div class="upload-label" id="upload-label">파일 선택</div>
+          <div class="upload-sub">MP4 · MKV · MOV · WEBM</div>
+        </div>
+        <input id="video_file" name="video_file" type="file" accept="video/*,.mp4,.mov,.mkv,.webm">
+      </label>
+      <div class="divider-or">또는 URL</div>
       <div class="field">
         <label for="input_url">영상 URL</label>
-        <input id="input_url" name="input_url" type="url" placeholder="https://www.youtube.com/watch?v=...">
-        <div class="hint">파일과 URL 둘 다 있으면 URL 우선</div>
+        <input id="input_url" name="input_url" type="url" placeholder="https://youtube.com/watch?v=...">
       </div>
+    </div>
 
-      <div class="field row3">
-        <div>
-          <label for="model">Whisper 모델</label>
+    <div class="form-sep"></div>
+
+    <!-- 전사 설정 -->
+    <div class="form-group">
+      <div class="section-label">전사 설정</div>
+      <div class="row3">
+        <div class="field">
+          <label for="model">모델</label>
           <select id="model" name="model">
             <option value="tiny">tiny</option>
             <option value="base">base</option>
@@ -377,20 +828,19 @@ INDEX_HTML = """<!doctype html>
             <option value="large-v3">large-v3</option>
           </select>
         </div>
-        <div>
+        <div class="field">
           <label for="language">언어</label>
           <select id="language" name="language">
-            <option value="ko">ko</option>
-            <option value="en">en</option>
+            <option value="ko">한국어</option>
+            <option value="en">영어</option>
             <option value="">자동</option>
           </select>
         </div>
-        <div>
+        <div class="field">
           <label for="batch_size">배치</label>
           <input id="batch_size" name="batch_size" type="number" min="1" max="64" value="4">
         </div>
       </div>
-
       <div class="field">
         <label for="accuracy">정확도</label>
         <select id="accuracy" name="accuracy">
@@ -399,61 +849,66 @@ INDEX_HTML = """<!doctype html>
           <option value="fast">속도 우선</option>
         </select>
       </div>
+    </div>
 
-      <div class="field">
-        <label for="hotwords">전문용어 힌트</label>
-        <textarea id="hotwords" name="hotwords" placeholder="예: CNN, Transformer, PyTorch"></textarea>
-      </div>
+    <div class="form-sep"></div>
 
-      <div class="field">
-        <label for="initial_prompt">문맥 프롬프트</label>
-        <textarea id="initial_prompt" name="initial_prompt" placeholder="예: 이 음성은 한국어 AI 강의입니다."></textarea>
-      </div>
-
-      <div class="field">
-        <label class="check-row">
-          <input id="enhance_audio" name="enhance_audio" type="checkbox" checked>
-          오디오 보정 적용
-        </label>
-      </div>
-
-      <hr class="divider">
-
-      <div class="field">
-        <label class="check-row">
-          <input id="full_pipeline" name="full_pipeline" type="checkbox">
-          전체 분석 실행 (LLM 요약 포함)
-        </label>
-        <div class="hint">체크하면 전사 후 자동으로 청킹 → GPT 분석 → 요약 → MD 보고서까지 생성합니다.</div>
-      </div>
-
+    <!-- 옵션 -->
+    <div class="form-group">
+      <div class="section-label">옵션</div>
+      <label class="toggle-row">
+        <div class="toggle-left">
+          <div class="toggle-title">오디오 보정</div>
+          <div class="toggle-sub">노이즈 제거 · 볼륨 정규화</div>
+        </div>
+        <input id="enhance_audio" name="enhance_audio" type="checkbox" class="toggle-cb" checked>
+        <div class="toggle-switch"></div>
+      </label>
+      <label class="toggle-row">
+        <div class="toggle-left">
+          <div class="toggle-title">전체 분석</div>
+          <div class="toggle-sub">LLM 요약 · 핵심 구간 · 보고서</div>
+        </div>
+        <input id="full_pipeline" name="full_pipeline" type="checkbox" class="toggle-cb">
+        <div class="toggle-switch"></div>
+      </label>
       <div id="llm-options" class="field hidden">
         <label for="openai_model">OpenAI 모델</label>
         <select id="openai_model" name="openai_model">
-          <option value="gpt-4o-mini" selected>gpt-4o-mini (빠름 / 저비용)</option>
+          <option value="gpt-4o-mini" selected>gpt-4o-mini (빠름)</option>
           <option value="gpt-4o">gpt-4o (고품질)</option>
         </select>
       </div>
+    </div>
 
-      <button id="submit-btn" type="submit">실행</button>
-    </form>
+    <div class="form-sep"></div>
 
-    <section class="card results">
-      <div class="result-head">
-        <h2>결과</h2>
-        <a id="json-link" href="#" target="_blank" class="btn-sm hidden">JSON 열기</a>
+    <!-- 실행 -->
+    <div class="form-action">
+      <button id="submit-btn" class="submit-btn" type="submit">실행</button>
+    </div>
+
+  </form>
+
+  <div class="result-panel">
+    <div class="result-header">
+      <div class="result-title">결과</div>
+      <a id="json-link" href="#" target="_blank" class="btn-sm hidden">JSON 열기</a>
+    </div>
+    <div id="result-body">
+      <div class="empty">
+        <div class="empty-icon">🎙️</div>
+        <div class="empty-text">분석 결과가 여기에 표시됩니다</div>
+        <div class="empty-sub">영상을 업로드하거나 URL을 입력하고 실행하세요</div>
       </div>
-      <div id="result-body">
-        <div class="hint">영상 파일을 업로드하거나 URL을 입력하고 실행하면 결과가 여기에 표시됩니다.</div>
-      </div>
-    </section>
+    </div>
   </div>
-</main>
+
+</div>
 
 <script>
 const form = document.querySelector("#run-form");
 const btn = document.querySelector("#submit-btn");
-const statusBox = document.querySelector("#status");
 const resultBody = document.querySelector("#result-body");
 const jsonLink = document.querySelector("#json-link");
 const videoInput = document.querySelector("#video_file");
@@ -462,12 +917,24 @@ const modelSel = document.querySelector("#model");
 const accuracySel = document.querySelector("#accuracy");
 const fullPipelineCb = document.querySelector("#full_pipeline");
 const llmOptions = document.querySelector("#llm-options");
+const uploadZone = document.querySelector("#upload-zone");
+const uploadLabel = document.querySelector("#upload-label");
+const pillDot = document.querySelector("#pill-dot");
+const pillText = document.querySelector("#pill-text");
 let videoDuration = null;
+let submitTime = null;
+
+function setStatus(text, state) {
+  pillText.textContent = text;
+  pillDot.className = "pill-dot" + (state === "active" ? " active" : state === "error" ? " error" : "");
+}
 
 videoInput.addEventListener("change", () => {
   videoDuration = null;
   const file = videoInput.files && videoInput.files[0];
-  if (!file) return;
+  if (!file) { uploadLabel.textContent = "파일을 드래그하거나 클릭해서 업로드"; uploadZone.classList.remove("has-file"); return; }
+  uploadLabel.textContent = file.name;
+  uploadZone.classList.add("has-file");
   const vid = document.createElement("video");
   const url = URL.createObjectURL(file);
   vid.preload = "metadata";
@@ -484,7 +951,8 @@ form.addEventListener("submit", async (e) => {
   e.preventDefault();
   btn.disabled = true;
   jsonLink.classList.add("hidden");
-  statusBox.textContent = "처리 중...";
+  setStatus("처리 중...", "active");
+  submitTime = Date.now();
   const isFull = fullPipelineCb.checked;
   const timer = startLoading(isFull);
 
@@ -492,11 +960,11 @@ form.addEventListener("submit", async (e) => {
     const resp = await fetch("/run", { method: "POST", body: new FormData(form) });
     const data = await resp.json();
     if (!resp.ok || !data.ok) throw new Error(data.error || "실행 실패");
-    renderResult(data);
-    statusBox.textContent = "완료";
+    renderResult(data, Date.now() - submitTime);
+    setStatus("완료", "active");
   } catch (err) {
-    statusBox.textContent = "오류";
-    resultBody.innerHTML = `<div class="error">${esc(err.message)}</div>`;
+    setStatus("오류", "error");
+    resultBody.innerHTML = `<div class="error-panel">${esc(err.message)}</div>`;
   } finally {
     clearInterval(timer);
     btn.disabled = false;
@@ -518,12 +986,21 @@ function startLoading(isFull) {
     const stage = getStage(pct, hasUrl, isFull);
     resultBody.innerHTML = `
       <div class="loading-panel">
-        <div class="loading-title">${stage}</div>
-        <div class="progress"><div class="progress-bar" style="width:${pct}%"></div></div>
-        <div class="loading-meta">
-          <div class="metric"><span>경과 시간</span>${fmtDur(elapsed)}</div>
-          <div class="metric"><span>예상 남은 시간</span>${rem === null ? "계산 중" : fmtDur(rem)}</div>
-          <div class="metric"><span>진행률</span>${totalSec ? pct + "%" : "처리 중"}</div>
+        <div class="loading-stage"><div class="spinner"></div>${stage}</div>
+        <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+        <div class="loading-stats">
+          <div class="loading-stat">
+            <div class="loading-stat-label">경과</div>
+            <div class="loading-stat-value">${fmtDur(elapsed)}</div>
+          </div>
+          <div class="loading-stat">
+            <div class="loading-stat-label">남은 시간</div>
+            <div class="loading-stat-value">${rem === null ? "—" : fmtDur(rem)}</div>
+          </div>
+          <div class="loading-stat">
+            <div class="loading-stat-label">진행률</div>
+            <div class="loading-stat-value">${totalSec ? pct + "%" : "—"}</div>
+          </div>
         </div>
         <div class="loading-note">첫 실행 또는 새 모델 선택 시 모델 다운로드로 더 오래 걸릴 수 있습니다.</div>
       </div>`;
@@ -541,20 +1018,21 @@ function getStage(pct, hasUrl, isFull) {
   return "강의 요약 및 보고서 생성 중";
 }
 
-function renderResult(d) {
+function renderResult(d, elapsedMs) {
   if (d.paths && d.paths.transcript) {
     jsonLink.href = d.transcript_url;
     jsonLink.classList.remove("hidden");
   }
 
-  let html = "";
   const timing = d.timing || {};
+  const elapsedSec = timing.total_seconds != null ? Math.round(timing.total_seconds) : (elapsedMs != null ? Math.floor(elapsedMs / 1000) : null);
+  const modeLabel = d.mode === "full_pipeline" ? "전체 분석" : "전사만";
 
-  // Meta row
-  html += `<div class="meta">
-    <div class="metric"><span>언어</span>${esc(d.language || "-")}</div>
-    <div class="metric"><span>Segments</span>${d.segment_count ?? 0}</div>
-    <div class="metric"><span>모드</span>${d.mode === "full_pipeline" ? "전체 분석" : "전사만"}</div>
+  let html = `<div class="stats-grid">
+    <div class="stat-card"><div class="stat-label">언어</div><div class="stat-value c-accent">${esc(d.language || "—")}</div></div>
+    <div class="stat-card"><div class="stat-label">Segments</div><div class="stat-value">${d.segment_count ?? 0}</div></div>
+    <div class="stat-card"><div class="stat-label">모드</div><div class="stat-value" style="font-size:15px">${modeLabel}</div></div>
+    <div class="stat-card"><div class="stat-label">소요시간</div><div class="stat-value c-green">${elapsedSec != null ? fmtDur(elapsedSec) : "—"}</div></div>
   </div>`;
 
   html += `<div class="meta">
@@ -564,61 +1042,61 @@ function renderResult(d) {
   </div>`;
 
   if (d.mode === "full_pipeline") {
-    // Lecture title + summary
-    html += `<div class="summary-box"><strong>${esc(d.lecture_title || "강의 요약")}</strong><br><br>${esc(d.overall_summary || "")}</div>`;
+    html += `<div class="summary-card">
+      <div class="summary-title">${esc(d.lecture_title || "강의 요약")}</div>
+      <div class="summary-text">${esc(d.overall_summary || "")}</div>
+    </div>`;
 
-    // Key concepts
     if (d.key_concepts && d.key_concepts.length) {
       html += `<div class="tags">${d.key_concepts.map(c => `<span class="tag">${esc(c)}</span>`).join("")}</div>`;
     }
 
-    // Key moments table
     if (d.key_moments && d.key_moments.length) {
-      html += `<h3>핵심 구간</h3><table>
-        <thead><tr><th>시간</th><th>제목</th><th>중요도</th><th>설명</th></tr></thead><tbody>`;
+      html += `<div class="section-heading">핵심 구간</div><div class="moments-list">`;
       for (const m of d.key_moments) {
-        const t = fmtTime(m.start);
         const score = m.importance_score || 0;
-        const bar = `<span class="score-bar"><span class="score-fill" style="width:${Math.round(score*100)}%"></span></span>`;
-        html += `<tr>
-          <td><code>${t}</code></td>
-          <td><span class="star">⭐</span> ${esc(m.title || "")}</td>
-          <td>${score.toFixed(2)}${bar}</td>
-          <td>${esc(m.reason || "")}</td>
-        </tr>`;
+        html += `<div class="moment-card">
+          <div class="moment-time">${fmtTime(m.start)}</div>
+          <div class="moment-body">
+            <div class="moment-title">${esc(m.title || "")}</div>
+            <div class="moment-reason">${esc(m.reason || "")}</div>
+          </div>
+          <div class="score-badge">${score.toFixed(2)}</div>
+        </div>`;
       }
-      html += `</tbody></table>`;
+      html += `</div>`;
     }
 
-    // Download report
     if (d.report_download) {
-      html += `<div style="margin-bottom:14px"><a href="${d.report_download}" class="btn-sm">📄 Markdown 보고서 다운로드</a></div>`;
+      html += `<a href="${d.report_download}" class="download-btn">⬇ Markdown 보고서 다운로드</a>`;
     }
   }
 
-  // Full transcript
   const segs = d.transcript_preview || [];
-  html += `<h3>전사 전체 (${segs.length}개 구간)</h3>`;
+  html += `<div class="section-heading">전사 전체 (${segs.length}개 구간)</div>`;
   if (segs.length) {
     html += `<div class="transcript-scroll">`;
     for (const s of segs) {
-      html += `<div class="segment"><div class="time">${fmtTime2(s.start)} ~ ${fmtTime2(s.end)}</div><div>${esc(s.text)}</div></div>`;
+      html += `<div class="segment">
+        <div class="seg-time">${fmtTime2(s.start)} → ${fmtTime2(s.end)}</div>
+        <div class="seg-text">${esc(s.text)}</div>
+      </div>`;
     }
     html += `</div>`;
   } else {
-    html += `<div class="hint">표시할 segment가 없습니다.</div>`;
+    html += `<div class="empty"><div class="empty-text">표시할 segment가 없습니다.</div></div>`;
   }
 
   resultBody.innerHTML = html;
 }
 
 function fmtTime(sec) {
-  if (typeof sec !== "number") return "-";
+  if (typeof sec !== "number") return "—";
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
   return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 function fmtTime2(sec) {
-  if (typeof sec !== "number") return "-";
+  if (typeof sec !== "number") return "—";
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = (sec % 60).toFixed(1);
   return h > 0 ? `${pad(h)}:${pad(m)}:${String(s).padStart(4,"0")}` : `${pad(m)}:${String(s).padStart(4,"0")}`;
 }
