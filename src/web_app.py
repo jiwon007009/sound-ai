@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import socket
 import warnings
 
 warnings.filterwarnings("ignore", category=DeprecationWarning, module="cgi")
@@ -73,6 +74,7 @@ def field_value(form: cgi.FieldStorage, name: str, default: str = "") -> str:
 
 class LectureAIHandler(BaseHTTPRequestHandler):
     server_version = "tilon-lecture-ai/0.2"
+    timeout = None  # 처리 중 소켓 타임아웃 없음
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -127,13 +129,26 @@ class LectureAIHandler(BaseHTTPRequestHandler):
         try:
             self._handle_run()
         except Exception as exc:
-            self.send_json(
-                {"ok": False, "error": str(exc), "trace": traceback.format_exc(limit=8)},
-                HTTPStatus.INTERNAL_SERVER_ERROR,
-            )
+            from transcribe import OOMError, UnsupportedLanguageError
+            if isinstance(exc, OOMError):
+                self.send_json(
+                    {"ok": False, "error": str(exc), "error_type": "oom"},
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                )
+            elif isinstance(exc, UnsupportedLanguageError):
+                self.send_json(
+                    {"ok": False, "error": str(exc), "error_type": "unsupported_language"},
+                    HTTPStatus.UNPROCESSABLE_ENTITY,
+                )
+            else:
+                self.send_json(
+                    {"ok": False, "error": str(exc), "trace": traceback.format_exc(limit=8)},
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                )
 
     def _handle_run(self) -> None:
         from main import run_analyze_phase, run_correction_phase, run_transcribe_phase
+        from transcribe import OOMError, UnsupportedLanguageError
 
         request_started = time.perf_counter()
         content_length = int(self.headers.get("Content-Length", "0"))
@@ -154,7 +169,7 @@ class LectureAIHandler(BaseHTTPRequestHandler):
         # Transcription settings
         model_name = field_value(form, "model", "small")
         language = field_value(form, "language", "ko").strip() or None
-        batch_size = int(field_value(form, "batch_size", "4") or "4")
+        batch_size = int(field_value(form, "batch_size", "16") or "16")
         accuracy = field_value(form, "accuracy", "balanced")
         initial_prompt = field_value(form, "initial_prompt", "").strip() or None
         hotwords = field_value(form, "hotwords", "").strip() or None
@@ -244,6 +259,7 @@ class LectureAIHandler(BaseHTTPRequestHandler):
 
         transcript_data = read_json(display_transcript_path)
         segments = transcript_data.get("segments", [])
+        align_warning = transcript_data.get("align_warning")
         response_payload: dict = {
             "ok": True,
             "mode": "transcribe_only",
@@ -261,6 +277,7 @@ class LectureAIHandler(BaseHTTPRequestHandler):
             ],
             "segment_count": len(segments),
             "language": transcript_data.get("language"),
+            "align_warning": align_warning,
             "video_url": f"/video?file={html.escape(saved_video.name)}" if saved_video else None,
             "timing": {
                 "transcribe_seconds": round(transcribe_seconds, 1),
@@ -1071,7 +1088,7 @@ INDEX_HTML = """<!doctype html>
         </div>
         <div class="field">
           <label for="batch_size">배치</label>
-          <input id="batch_size" name="batch_size" type="number" min="1" max="64" value="4">
+          <input id="batch_size" name="batch_size" type="number" min="1" max="64" value="16">
         </div>
       </div>
       <div class="field">
@@ -1270,7 +1287,12 @@ form.addEventListener("submit", async (e) => {
   try {
     const resp = await fetch("/run", { method: "POST", body: new FormData(form) });
     const data = await resp.json();
-    if (!resp.ok || !data.ok) throw new Error(data.error || "실행 실패");
+    if (!resp.ok || !data.ok) {
+      const hint = data.error_type === "oom" ? "\n\n💡 배치 크기를 낮추거나 더 작은 모델을 선택해 보세요."
+                 : data.error_type === "unsupported_language" ? "\n\n💡 언어를 '자동'으로 바꾸거나 다른 언어를 시도해 보세요."
+                 : "";
+      throw new Error((data.error || "실행 실패") + hint);
+    }
     latestResult = data;
     latestElapsedMs = Date.now() - submitTime;
     resultTranscriptToggle.checked = true;
@@ -1446,6 +1468,10 @@ function renderResult(d, elapsedMs) {
   const modeLabel = d.mode === "full_pipeline" ? "전체 분석" : "전사만";
   const hasVideo = !!d.video_url;
 
+  if (d.align_warning) {
+    resultBody.insertAdjacentHTML("afterbegin",
+      `<div class="error-panel" style="background:#fffbeb;border-color:#fcd34d;color:#92400e;margin-bottom:12px">⚠️ ${esc(d.align_warning)}</div>`);
+  }
   let html = `<div class="stats-grid">
     <div class="stat-card"><div class="stat-label">언어</div><div class="stat-value c-accent">${esc(d.language || "—")}</div></div>
     <div class="stat-card"><div class="stat-label">Segments</div><div class="stat-value">${d.segment_count ?? 0}</div></div>
@@ -1587,10 +1613,26 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+class KeepaliveHTTPServer(ThreadingHTTPServer):
+    """장시간 처리 요청에서 브라우저 NetworkError를 막기 위해
+    각 연결 소켓에 TCP keepalive를 적용한다."""
+
+    def get_request(self):
+        conn, addr = super().get_request()
+        try:
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 60)
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 30)
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 10)
+        except OSError:
+            pass
+        return conn, addr
+
+
 def main() -> None:
     args = build_parser().parse_args()
     ensure_runtime_environment()
-    server = ThreadingHTTPServer((args.host, args.port), LectureAIHandler)
+    server = KeepaliveHTTPServer((args.host, args.port), LectureAIHandler)
     print(f"Tilon Lecture AI UI: http://{args.host}:{args.port}")
     server.serve_forever()
 
