@@ -277,6 +277,8 @@ class LectureAIHandler(BaseHTTPRequestHandler):
             ],
             "segment_count": len(segments),
             "language": transcript_data.get("language"),
+            "languages": transcript_data.get("languages", []),
+            "multilingual": transcript_data.get("multilingual", False),
             "align_warning": align_warning,
             "video_url": f"/video?file={html.escape(saved_video.name)}" if saved_video else None,
             "timing": {
@@ -1472,8 +1474,12 @@ function renderResult(d, elapsedMs) {
     resultBody.insertAdjacentHTML("afterbegin",
       `<div class="error-panel" style="background:#fffbeb;border-color:#fcd34d;color:#92400e;margin-bottom:12px">⚠️ ${esc(d.align_warning)}</div>`);
   }
+  const langDisplay = (d.multilingual && d.languages && d.languages.length > 1)
+    ? d.languages.map(l => `<span style="display:inline-block;background:var(--accent-light);color:var(--accent);border-radius:4px;padding:0 5px;font-size:12px;font-weight:700;margin-right:3px">${esc(l)}</span>`).join("")
+    : esc(d.language || "—");
+
   let html = `<div class="stats-grid">
-    <div class="stat-card"><div class="stat-label">언어</div><div class="stat-value c-accent">${esc(d.language || "—")}</div></div>
+    <div class="stat-card"><div class="stat-label">언어</div><div class="stat-value c-accent" style="font-size:${d.multilingual ? "14px" : "19px"}">${langDisplay}</div></div>
     <div class="stat-card"><div class="stat-label">Segments</div><div class="stat-value">${d.segment_count ?? 0}</div></div>
     <div class="stat-card"><div class="stat-label">모드</div><div class="stat-value" style="font-size:15px">${modeLabel}</div></div>
     <div class="stat-card"><div class="stat-label">소요시간</div><div class="stat-value c-green">${elapsedSec != null ? fmtDur(elapsedSec) : "—"}</div></div>

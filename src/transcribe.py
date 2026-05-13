@@ -10,7 +10,7 @@ import torch
 import whisperx
 
 # PyTorch 2.6+ changed torch.load weights_only default to True, which breaks
-# WhisperX/speechbrain/pyannote checkpoints that contain omegaconf/typing globals.
+# WhisperX/speechbrain/pyannote checkpoints.
 import functools as _functools
 _orig_torch_load = torch.load
 
@@ -53,11 +53,11 @@ ACCURACY_PRESETS = {
 }
 
 # ---------------------------------------------------------------------------
-# 모델 캐시 — 서버 수명 동안 모델을 한 번만 로드하고 재사용
+# 모델 캐시
 # ---------------------------------------------------------------------------
 _model_lock = threading.Lock()
-_cached_asr: dict[str, Any] = {}   # {"key": ..., "model": ...}
-_cached_align: dict[str, Any] = {}  # {language_code: (align_model, align_metadata)}
+_cached_asr: dict[str, Any] = {}
+_cached_align: dict[str, tuple] = {}
 
 
 def _asr_cache_key(model_name: str, language: str | None, compute_type: str, accuracy: str) -> tuple:
@@ -70,13 +70,10 @@ def _get_asr_model(model_name: str, language: str | None, compute_type: str,
     with _model_lock:
         if _cached_asr.get("key") == key:
             return _cached_asr["model"]
-
-        # 기존 모델 GPU 메모리 해제
         if "model" in _cached_asr:
             del _cached_asr["model"]
-            if device == "cuda":
-                torch.cuda.empty_cache()
-
+        if device == "cuda":
+            torch.cuda.empty_cache()
         model = whisperx.load_model(
             model_name,
             device=device,
@@ -90,7 +87,7 @@ def _get_asr_model(model_name: str, language: str | None, compute_type: str,
         return model
 
 
-def _get_align_model(language_code: str, device: str):
+def _get_align_model(language_code: str, device: str) -> tuple:
     with _model_lock:
         if language_code in _cached_align:
             return _cached_align[language_code]
@@ -103,7 +100,7 @@ def _get_align_model(language_code: str, device: str):
 
 
 # ---------------------------------------------------------------------------
-# 에러 타입 분류
+# 에러 타입
 # ---------------------------------------------------------------------------
 class OOMError(RuntimeError):
     pass
@@ -120,7 +117,114 @@ def _is_oom(exc: BaseException) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# 메인 전사 함수 (시그니처 변경 없음)
+# 다국어: 세그먼트별 언어 감지
+# ---------------------------------------------------------------------------
+def _detect_text_language(text: str) -> str | None:
+    """유니코드 문자 구성으로 언어를 추정한다."""
+    if not text.strip():
+        return None
+    alpha = sum(1 for c in text if c.isalpha())
+    if not alpha:
+        return None
+
+    korean   = sum(1 for c in text if '가' <= c <= '힣' or 'ᄀ' <= c <= 'ᇿ')
+    hiragana = sum(1 for c in text if '぀' <= c <= 'ゟ')
+    katakana = sum(1 for c in text if '゠' <= c <= 'ヿ')
+    cjk      = sum(1 for c in text if '一' <= c <= '鿿')
+
+    if korean / alpha > 0.15:
+        return "ko"
+    if (hiragana + katakana) / alpha > 0.10:
+        return "ja"
+    if cjk / alpha > 0.15:
+        return "zh"
+    return "en"
+
+
+def _align_multilingual(
+    segments: list,
+    audio,
+    device: str,
+    fallback_language: str | None,
+) -> tuple[list, list[str]]:
+    """
+    세그먼트를 언어별로 분류한 뒤 각 언어의 정렬 모델로 따로 정렬하고,
+    원래 순서로 재조합해 반환한다.
+    """
+    # 언어별로 (원본 인덱스, 세그먼트) 묶기
+    buckets: dict[str, list[tuple[int, dict]]] = {}
+    for idx, seg in enumerate(segments):
+        lang = _detect_text_language(seg.get("text", "")) or fallback_language or "en"
+        buckets.setdefault(lang, []).append((idx, seg))
+
+    result_segs: list[tuple[int, dict]] = []
+    detected_langs: list[str] = []
+
+    for lang, indexed in buckets.items():
+        detected_langs.append(lang)
+        raw = [s for _, s in indexed]
+        indices = [i for i, _ in indexed]
+
+        try:
+            align_model, align_metadata = _get_align_model(lang, device)
+            aligned = whisperx.align(
+                raw, align_model, align_metadata, audio, device,
+                return_char_alignments=False,
+            )
+            for i, seg in zip(indices, aligned.get("segments", raw)):
+                result_segs.append((i, seg))
+        except Exception as exc:
+            if _is_oom(exc):
+                with _model_lock:
+                    _cached_align.pop(lang, None)
+                    if device == "cuda":
+                        torch.cuda.empty_cache()
+            # 정렬 실패 시 원본 세그먼트 유지
+            for i, seg in zip(indices, raw):
+                result_segs.append((i, seg))
+
+    result_segs.sort(key=lambda x: x[0])
+    return [s for _, s in result_segs], detected_langs
+
+
+# ---------------------------------------------------------------------------
+# 단일 언어 정렬 (기존 경로)
+# ---------------------------------------------------------------------------
+def _align_single(
+    result: dict,
+    audio,
+    device: str,
+    detected_language: str,
+) -> dict:
+    try:
+        align_model, align_metadata = _get_align_model(detected_language, device)
+        result = whisperx.align(
+            result["segments"], align_model, align_metadata, audio, device,
+            return_char_alignments=False,
+        )
+        result["language"] = detected_language
+    except Exception as exc:
+        err_msg = str(exc).lower()
+        if "no alignment" in err_msg or "not supported" in err_msg or "no model" in err_msg:
+            result["language"] = detected_language
+            result["align_warning"] = (
+                f"언어 '{detected_language}'에 대한 정렬 모델이 없어 "
+                "타임스탬프 정확도가 낮을 수 있습니다."
+            )
+        elif _is_oom(exc):
+            with _model_lock:
+                _cached_align.pop(detected_language, None)
+                if device == "cuda":
+                    torch.cuda.empty_cache()
+            result["language"] = detected_language
+            result["align_warning"] = "GPU 메모리 부족으로 타임스탬프 정렬을 건너뜁니다."
+        else:
+            raise
+    return result
+
+
+# ---------------------------------------------------------------------------
+# 메인 전사 함수
 # ---------------------------------------------------------------------------
 def transcribe(
     audio_path: str | Path,
@@ -156,9 +260,10 @@ def transcribe(
         "chunk_size": preset["chunk_size"],
     }
 
-    # 캐시에서 ASR 모델 가져오기 (없으면 로드)
     try:
-        model = _get_asr_model(model_name, language, compute_type, device, asr_options, vad_options, accuracy)
+        model = _get_asr_model(
+            model_name, language, compute_type, device, asr_options, vad_options, accuracy
+        )
     except Exception as exc:
         if _is_oom(exc):
             raise OOMError(
@@ -169,69 +274,72 @@ def transcribe(
 
     audio = whisperx.load_audio(str(audio_path))
 
-    transcribe_kwargs: dict = {"batch_size": batch_size, "chunk_size": preset["chunk_size"]}
+    transcribe_kwargs: dict = {"chunk_size": preset["chunk_size"]}
     if language:
         transcribe_kwargs["language"] = language
 
-    try:
-        result = model.transcribe(audio, **transcribe_kwargs)
-    except Exception as exc:
-        if _is_oom(exc):
-            # OOM 시 캐시 무효화 — 다음 요청에서 재로드
+    # OOM 시 배치 크기를 절반씩 줄이며 자동 재시도
+    current_batch = batch_size
+    result = None
+    last_exc: Exception | None = None
+    while current_batch >= 1:
+        try:
+            if device == "cuda":
+                torch.cuda.empty_cache()
+            result = model.transcribe(audio, batch_size=current_batch, **transcribe_kwargs)
+            break
+        except Exception as exc:
+            if not _is_oom(exc):
+                raise
+            last_exc = exc
+            print(f"[transcribe] OOM at batch_size={current_batch}, retrying with {current_batch // 2}...")
             with _model_lock:
-                _cached_asr.pop("key", None)
-                _cached_asr.pop("model", None)
                 if device == "cuda":
                     torch.cuda.empty_cache()
-            raise OOMError(
-                f"전사 중 GPU 메모리가 부족합니다. "
-                f"배치 크기({batch_size})를 줄이거나 더 작은 모델을 사용해 보세요."
-            ) from exc
-        raise
+            current_batch //= 2
 
-    detected_language = result.get("language") or language
+    if result is None:
+        # batch_size=1 에서도 OOM — 모델 캐시 비우고 에러 반환
+        with _model_lock:
+            _cached_asr.pop("key", None)
+            _cached_asr.pop("model", None)
+            if device == "cuda":
+                torch.cuda.empty_cache()
+        raise OOMError(
+            f"배치 크기를 1까지 줄였지만 GPU 메모리가 부족합니다 (모델: {model_name}). "
+            "더 작은 모델을 선택하거나 다른 GPU 프로세스를 종료해 보세요."
+        ) from last_exc
 
-    if detected_language:
-        try:
-            align_model, align_metadata = _get_align_model(detected_language, device)
-            result = whisperx.align(
-                result["segments"],
-                align_model,
-                align_metadata,
-                audio,
-                device,
-                return_char_alignments=False,
-            )
-            result["language"] = detected_language
-        except Exception as exc:
-            # 정렬 모델이 없는 언어 — 전사 결과는 살리고 경고만 추가
-            err_msg = str(exc).lower()
-            if "no alignment" in err_msg or "not supported" in err_msg or "no model" in err_msg:
-                result["language"] = detected_language
-                result["align_warning"] = (
-                    f"언어 '{detected_language}'에 대한 정렬 모델이 없어 "
-                    "타임스탬프 정확도가 낮을 수 있습니다."
-                )
-            elif _is_oom(exc):
-                # 정렬 OOM — 정렬 캐시만 제거하고 전사 결과는 반환
-                with _model_lock:
-                    _cached_align.pop(detected_language, None)
-                    if device == "cuda":
-                        torch.cuda.empty_cache()
-                result["language"] = detected_language
-                result["align_warning"] = "GPU 메모리 부족으로 타임스탬프 정렬을 건너뜁니다."
-            else:
-                raise
+    dominant_language = result.get("language") or language
+
+    if language:
+        # ── 단일 언어 모드: 기존 동작 ──────────────────────────────────────
+        result = _align_single(result, audio, device, dominant_language or language)
+        result["multilingual"] = False
+        result["languages"] = [dominant_language] if dominant_language else []
+    else:
+        # ── 다국어 모드: 세그먼트별 언어 감지 후 각각 정렬 ─────────────────
+        segments = result.get("segments", [])
+        aligned_segments, detected_languages = _align_multilingual(
+            segments, audio, device, dominant_language
+        )
+        result["segments"] = aligned_segments
+        result["languages"] = detected_languages
+        # language 필드는 WhisperX가 감지한 지배적 언어 유지
+        result["language"] = dominant_language
+        result["multilingual"] = len(set(detected_languages)) > 1
 
     result["settings"] = {
         "model": model_name,
-        "language": detected_language,
+        "language": language,
+        "detected_language": dominant_language,
         "device": device,
         "compute_type": compute_type,
         "accuracy": accuracy,
         "batch_size": batch_size,
         "audio": str(audio_path),
         "hotwords": hotwords or None,
+        "multilingual": result.get("multilingual", False),
     }
     return result
 
@@ -251,7 +359,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--input", default="data/audio/lecture.wav")
     parser.add_argument("--output", default="data/output/transcript.json")
     parser.add_argument("--model", default="base")
-    parser.add_argument("--language", default=None)
+    parser.add_argument("--language", default=None,
+                        help="언어 코드(ko, en 등). 미지정 시 다국어 자동 감지.")
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--accuracy", choices=sorted(ACCURACY_PRESETS), default="balanced")
     parser.add_argument("--initial-prompt", default=None)
@@ -271,6 +380,10 @@ if __name__ == "__main__":
         hotwords=args.hotwords,
     )
     output = save_result(result, args.output)
+
+    multilingual = result.get("multilingual", False)
+    langs = result.get("languages", [])
+    print(f"감지 언어: {', '.join(langs)}" + (" (다국어)" if multilingual else ""))
 
     for segment in result.get("segments", []):
         start = segment.get("start")
