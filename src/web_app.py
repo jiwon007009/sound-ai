@@ -18,7 +18,6 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from ffmpeg_utils import find_ffmpeg_dir
-from main import run_transcribe_phase, run_analyze_phase
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -134,6 +133,8 @@ class LectureAIHandler(BaseHTTPRequestHandler):
             )
 
     def _handle_run(self) -> None:
+        from main import run_analyze_phase, run_correction_phase, run_transcribe_phase
+
         request_started = time.perf_counter()
         content_length = int(self.headers.get("Content-Length", "0"))
         if content_length > MAX_UPLOAD_BYTES:
@@ -159,16 +160,25 @@ class LectureAIHandler(BaseHTTPRequestHandler):
         hotwords = field_value(form, "hotwords", "").strip() or None
         enhance_audio = field_value(form, "enhance_audio", "") == "on"
         full_pipeline = field_value(form, "full_pipeline", "") == "on"
+        correct_transcript_enabled = field_value(form, "correct_transcript", "") == "on"
         openai_model = field_value(form, "openai_model", "gpt-4o-mini")
 
         input_url = field_value(form, "input_url", "").strip()
         upload = form["video_file"] if "video_file" in form else None
 
+        has_upload = upload is not None and getattr(upload, "filename", "")
+        if input_url and has_upload:
+            self.send_json(
+                {"ok": False, "error": "Use either a video file or a URL. Clear the current selection before switching."},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+
         if input_url:
             stem = unique_stem("url_video")
             download_path = INPUT_DIR / f"{stem}.mp4"
             video_path = None
-        elif upload is not None and getattr(upload, "filename", ""):
+        elif has_upload:
             upload_name = safe_name(upload.filename)
             stem = unique_stem(upload_name)
             extension = Path(upload_name).suffix or ".mp4"
@@ -186,6 +196,7 @@ class LectureAIHandler(BaseHTTPRequestHandler):
 
         audio_path = AUDIO_DIR / f"{stem}.wav"
         transcript_path = OUTPUT_DIR / f"{stem}_transcript.json"
+        corrected_transcript_path = OUTPUT_DIR / f"{stem}_corrected_transcript.json"
         chunks_path = OUTPUT_DIR / f"{stem}_chunks.json"
         analysis_path = OUTPUT_DIR / f"{stem}_analysis.json"
         summary_path = OUTPUT_DIR / f"{stem}_summary.json"
@@ -216,13 +227,34 @@ class LectureAIHandler(BaseHTTPRequestHandler):
             None,
         )
 
-        transcript_data = read_json(transcript_path)
+        display_transcript_path = transcript_path
+        correction_seconds = None
+        if correct_transcript_enabled:
+            if not os.environ.get("OPENAI_API_KEY"):
+                self.send_json({"ok": False, "error": "OPENAI_API_KEY가 설정되지 않았습니다."}, HTTPStatus.BAD_REQUEST)
+                return
+            correction_started = time.perf_counter()
+            run_correction_phase(
+                transcript_path=transcript_path,
+                corrected_path=corrected_transcript_path,
+                openai_model=openai_model,
+            )
+            correction_seconds = time.perf_counter() - correction_started
+            display_transcript_path = corrected_transcript_path
+
+        transcript_data = read_json(display_transcript_path)
         segments = transcript_data.get("segments", [])
         response_payload: dict = {
             "ok": True,
             "mode": "transcribe_only",
             "paths": {"transcript": str(transcript_path.relative_to(ROOT_DIR))},
-            "transcript_url": f"/result?file={html.escape(transcript_path.name)}",
+            "transcript_url": f"/result?file={html.escape(display_transcript_path.name)}",
+            "corrected_transcript_url": (
+                f"/result?file={html.escape(corrected_transcript_path.name)}"
+                if correct_transcript_enabled
+                else None
+            ),
+            "correction_enabled": correct_transcript_enabled,
             "transcript_preview": [
                 {"start": s.get("start"), "end": s.get("end"), "text": str(s.get("text", "")).strip()}
                 for s in segments
@@ -232,10 +264,13 @@ class LectureAIHandler(BaseHTTPRequestHandler):
             "video_url": f"/video?file={html.escape(saved_video.name)}" if saved_video else None,
             "timing": {
                 "transcribe_seconds": round(transcribe_seconds, 1),
+                "correction_seconds": round(correction_seconds, 1) if correction_seconds is not None else None,
                 "analysis_seconds": None,
                 "total_seconds": None,
             },
         }
+        if correct_transcript_enabled:
+            response_payload["paths"]["corrected_transcript"] = str(corrected_transcript_path.relative_to(ROOT_DIR))
 
         # Phase 2-5: Full analysis
         if full_pipeline:
@@ -245,7 +280,7 @@ class LectureAIHandler(BaseHTTPRequestHandler):
 
             analysis_started = time.perf_counter()
             run_analyze_phase(
-                transcript_path=transcript_path,
+                transcript_path=display_transcript_path,
                 chunks_path=chunks_path,
                 analysis_path=analysis_path,
                 summary_path=summary_path,
@@ -499,11 +534,32 @@ INDEX_HTML = """<!doctype html>
     }
     .upload-zone:hover { border-color: var(--accent); background: var(--accent-light); }
     .upload-zone.has-file { border-color: var(--green); background: var(--green-light); }
+    .upload-zone.is-disabled {
+      opacity: 0.48;
+      cursor: not-allowed;
+      pointer-events: none;
+      background: var(--bg);
+    }
     .upload-icon { font-size: 16px; flex-shrink: 0; }
     .upload-text { min-width: 0; text-align: left; }
     .upload-label { font-size: 12px; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .upload-sub { font-size: 11px; color: var(--text-subtle); }
     #video_file { display: none; }
+    .input-reset-btn {
+      margin-top: 10px;
+      width: 100%;
+      padding: 8px 12px;
+      background: var(--white);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .input-reset-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+    .input-reset-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
     .divider-or {
       display: flex; align-items: center; gap: 8px;
@@ -987,6 +1043,7 @@ INDEX_HTML = """<!doctype html>
         <label for="input_url">영상 URL</label>
         <input id="input_url" name="input_url" type="url" placeholder="https://youtube.com/watch?v=...">
       </div>
+      <button id="clear-input-btn" class="input-reset-btn" type="button" disabled>선택 초기화</button>
     </div>
 
     <div class="form-sep"></div>
@@ -1047,6 +1104,14 @@ INDEX_HTML = """<!doctype html>
         <input id="full_pipeline" name="full_pipeline" type="checkbox" class="toggle-cb">
         <div class="toggle-switch"></div>
       </label>
+      <label class="toggle-row">
+        <div class="toggle-left">
+          <div class="toggle-title">전사 교정</div>
+          <div class="toggle-sub">문맥 기반 오타 · 용어 보정</div>
+        </div>
+        <input id="correct_transcript" name="correct_transcript" type="checkbox" class="toggle-cb" checked>
+        <div class="toggle-switch"></div>
+      </label>
       <div id="llm-options" class="field hidden">
         <label for="openai_model">OpenAI 모델</label>
         <select id="openai_model" name="openai_model">
@@ -1103,9 +1168,11 @@ const inputUrl = document.querySelector("#input_url");
 const modelSel = document.querySelector("#model");
 const accuracySel = document.querySelector("#accuracy");
 const fullPipelineCb = document.querySelector("#full_pipeline");
+const correctTranscriptCb = document.querySelector("#correct_transcript");
 const llmOptions = document.querySelector("#llm-options");
 const uploadZone = document.querySelector("#upload-zone");
 const uploadLabel = document.querySelector("#upload-label");
+const clearInputBtn = document.querySelector("#clear-input-btn");
 const pillDot = document.querySelector("#pill-dot");
 const pillText = document.querySelector("#pill-text");
 let videoDuration = null;
@@ -1122,12 +1189,40 @@ function setStatus(text, state) {
   pillDot.className = "pill-dot" + (state === "active" ? " active" : state === "error" ? " error" : "");
 }
 
+function hasSelectedFile() {
+  return !!(videoInput.files && videoInput.files[0]);
+}
+
+function updateInputLock() {
+  const hasFile = hasSelectedFile();
+  const hasUrl = inputUrl.value.trim().length > 0;
+  inputUrl.disabled = hasFile;
+  videoInput.disabled = hasUrl;
+  uploadZone.classList.toggle("is-disabled", hasUrl);
+  clearInputBtn.disabled = !hasFile && !hasUrl;
+}
+
+function clearInputSelection() {
+  videoInput.value = "";
+  inputUrl.value = "";
+  videoDuration = null;
+  uploadLabel.textContent = "파일 선택";
+  uploadZone.classList.remove("has-file");
+  updateInputLock();
+}
+
 videoInput.addEventListener("change", () => {
   videoDuration = null;
   const file = videoInput.files && videoInput.files[0];
-  if (!file) { uploadLabel.textContent = "파일을 드래그하거나 클릭해서 업로드"; uploadZone.classList.remove("has-file"); return; }
+  if (!file) {
+    uploadLabel.textContent = "파일을 드래그하거나 클릭해서 업로드";
+    uploadZone.classList.remove("has-file");
+    updateInputLock();
+    return;
+  }
   uploadLabel.textContent = file.name;
   uploadZone.classList.add("has-file");
+  updateInputLock();
   const vid = document.createElement("video");
   const url = URL.createObjectURL(file);
   vid.preload = "metadata";
@@ -1136,9 +1231,20 @@ videoInput.addEventListener("change", () => {
   vid.src = url;
 });
 
+inputUrl.addEventListener("input", updateInputLock);
+clearInputBtn.addEventListener("click", clearInputSelection);
+updateInputLock();
+
 fullPipelineCb.addEventListener("change", () => {
-  llmOptions.classList.toggle("hidden", !fullPipelineCb.checked);
+  updateLlmOptions();
 });
+
+correctTranscriptCb.addEventListener("change", updateLlmOptions);
+
+function updateLlmOptions() {
+  llmOptions.classList.toggle("hidden", !fullPipelineCb.checked && !correctTranscriptCb.checked);
+}
+updateLlmOptions();
 
 resultTranscriptToggle.addEventListener("change", () => {
   if (latestResult) renderResult(latestResult, latestElapsedMs);

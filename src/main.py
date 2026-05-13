@@ -6,6 +6,7 @@ from pathlib import Path
 from download_video import download_video
 from extract_audio import extract_audio
 from transcribe import save_result, transcribe
+from correct_transcript import correct_transcript
 from chunk_transcript import chunk_transcript
 from analyze_chunks import analyze_chunks
 from summarize_lecture import summarize_lecture
@@ -121,6 +122,15 @@ def run_analyze_phase(
 
     print("\n--- Phase 5: Exporting Markdown report ---")
     return export_markdown(summary_path, analysis_path, report_path)
+
+
+def run_correction_phase(
+    transcript_path: str | Path,
+    corrected_path: str | Path,
+    openai_model: str = "gpt-4o-mini",
+) -> Path:
+    print("\n--- Phase 2: Correcting transcript with LLM ---")
+    return correct_transcript(transcript_path, corrected_path, model=openai_model)
 
 
 def build_parser() -> argparse.ArgumentParser:
