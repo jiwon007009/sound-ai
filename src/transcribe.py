@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+import re
 import threading
+import unicodedata
 from pathlib import Path
 from typing import Any
 
 import torch
 import whisperx
+
+logger = logging.getLogger(__name__)
 
 # PyTorch 2.6+ changed torch.load weights_only default to True, which breaks
 # WhisperX/speechbrain/pyannote checkpoints.
@@ -69,11 +74,13 @@ def _get_asr_model(model_name: str, language: str | None, compute_type: str,
     key = _asr_cache_key(model_name, language, compute_type, accuracy)
     with _model_lock:
         if _cached_asr.get("key") == key:
+            logger.debug("ASR model cache hit: %s", key)
             return _cached_asr["model"]
         if "model" in _cached_asr:
             del _cached_asr["model"]
         if device == "cuda":
             torch.cuda.empty_cache()
+        logger.info("Loading ASR model: %s (lang=%s, compute=%s)", model_name, language, compute_type)
         model = whisperx.load_model(
             model_name,
             device=device,
@@ -114,6 +121,30 @@ def _is_oom(exc: BaseException) -> bool:
     return isinstance(exc, torch.cuda.OutOfMemoryError) or (
         isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
     )
+
+
+# ---------------------------------------------------------------------------
+# 세그먼트 텍스트 후처리
+# ---------------------------------------------------------------------------
+def _clean_segment_text(text: str) -> str:
+    """전사 세그먼트 텍스트를 정규화한다."""
+    # NFC 유니코드 정규화
+    text = unicodedata.normalize("NFC", text)
+    # Zero-width 문자 제거 (ZWSP, ZWNJ, ZWJ, BOM 등)
+    text = re.sub(r"[​‌‍﻿]", "", text)
+    # 탭·연속 공백 → 단일 공백
+    text = re.sub(r"[ \t]+", " ", text)
+    return text.strip()
+
+
+def _clean_segments(segments: list[dict]) -> list[dict]:
+    for seg in segments:
+        if "text" in seg:
+            seg["text"] = _clean_segment_text(seg["text"])
+        for word in seg.get("words", []):
+            if "word" in word:
+                word["word"] = _clean_segment_text(word["word"])
+    return segments
 
 
 # ---------------------------------------------------------------------------
@@ -292,13 +323,13 @@ def transcribe(
             if not _is_oom(exc):
                 raise
             last_exc = exc
-            print(f"[transcribe] OOM at batch_size={current_batch}, retrying with {current_batch // 2}...")
+            logger.warning("OOM at batch_size=%d, retrying with %d", current_batch, current_batch // 2)
             with _model_lock:
                 if device == "cuda":
                     torch.cuda.empty_cache()
             current_batch //= 2
 
-    if result is None:
+    if result is None:  # noqa: RET505
         # batch_size=1 에서도 OOM — 모델 캐시 비우고 에러 반환
         with _model_lock:
             _cached_asr.pop("key", None)
@@ -311,6 +342,11 @@ def transcribe(
         ) from last_exc
 
     dominant_language = result.get("language") or language
+    logger.info("Transcription done: language=%s, segments=%d, batch_size=%d",
+                dominant_language, len(result.get("segments", [])), current_batch)
+
+    # 세그먼트 텍스트 정제
+    result["segments"] = _clean_segments(result.get("segments", []))
 
     if language:
         # ── 단일 언어 모드: 기존 동작 ──────────────────────────────────────

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import socket
 import warnings
 
@@ -17,6 +18,8 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+logger = logging.getLogger(__name__)
 
 from ffmpeg_utils import find_ffmpeg_dir
 
@@ -385,7 +388,7 @@ class LectureAIHandler(BaseHTTPRequestHandler):
                     self.wfile.write(chunk)
 
     def log_message(self, format: str, *args: object) -> None:
-        print(f"[web] {self.address_string()} - {format % args}")
+        logger.info("%s - %s", self.address_string(), format % args)
 
 
 INDEX_HTML = """<!doctype html>
@@ -1637,9 +1640,14 @@ class KeepaliveHTTPServer(ThreadingHTTPServer):
 
 def main() -> None:
     args = build_parser().parse_args()
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)-8s %(name)s — %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
     ensure_runtime_environment()
     server = KeepaliveHTTPServer((args.host, args.port), LectureAIHandler)
-    print(f"Tilon Lecture AI UI: http://{args.host}:{args.port}")
+    logger.info("Tilon Lecture AI UI: http://%s:%s", args.host, args.port)
     server.serve_forever()
 
 
