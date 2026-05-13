@@ -49,6 +49,7 @@ def summarize_lecture(
     analysis = data.get("analysis", [])
     if not analysis:
         raise ValueError(f"No analysis data found in {input_path}")
+    lecture_context = data.get("lecture_context") or {}
 
     # Build compact chunk summaries for the prompt
     chunk_lines = []
@@ -63,6 +64,10 @@ def summarize_lecture(
         )
 
     prompt = "다음은 강의 구간별 분석 결과입니다:\n\n"
+    if lecture_context:
+        prompt += "Global lecture context:\n"
+        prompt += json.dumps(lecture_context, ensure_ascii=False, indent=2)
+        prompt += "\n\n"
     prompt += "\n".join(chunk_lines)
     prompt += "\n\n위 내용을 바탕으로 전체 강의를 종합 요약하세요."
 

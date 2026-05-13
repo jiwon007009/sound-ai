@@ -783,13 +783,14 @@ INDEX_HTML = """<!doctype html>
     .moment-reason { font-size: 12px; color: var(--text-muted); line-height: 1.5; }
     .score-badge {
       font-size: 12px; font-weight: 700;
-      color: var(--text-muted);
       background: var(--bg);
       border: 1px solid var(--border);
       border-radius: 6px;
       padding: 3px 8px;
       white-space: nowrap;
     }
+    .star-filled { color: #f5c518; }
+    .star-empty { color: #d1d5db; }
 
     /* DOWNLOAD */
     .download-btn {
@@ -1478,7 +1479,7 @@ function renderResult(d, elapsedMs) {
             <div class="moment-title">${esc(m.title || "")}</div>
             <div class="moment-reason">${esc(m.reason || "")}</div>
           </div>
-          <div class="score-badge">${score.toFixed(2)}</div>
+          <div class="score-badge" title="importance ${score.toFixed(2)}">${fmtStars(score)}</div>
         </div>`;
       }
       pipelineHtml += `</div>`;
@@ -1567,6 +1568,10 @@ function fmtSeconds(sec) {
   return `${s}초`;
 }
 function fmtDur(sec) { const m = Math.floor(sec/60), s = sec%60; return m > 0 ? `${m}분 ${String(s).padStart(2,"0")}초` : `${s}초`; }
+function fmtStars(score) {
+  const filled = Math.max(0, Math.min(5, Math.round((Number(score) || 0) * 5)));
+  return `<span class="star-filled">${"★".repeat(filled)}</span><span class="star-empty">${"★".repeat(5 - filled)}</span>`;
+}
 function pad(n) { return String(n).padStart(2, "0"); }
 function esc(v) { return String(v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#039;"); }
 </script>
