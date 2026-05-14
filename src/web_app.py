@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import multiprocessing
 import socket
 import threading
 import warnings
@@ -36,6 +37,10 @@ JOBS_DIR = DATA_DIR / "jobs"
 
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
 JOB_LOCK = threading.Lock()
+
+
+class JobCancelled(Exception):
+    pass
 
 
 def ensure_runtime_environment() -> None:
@@ -80,7 +85,7 @@ def job_result_path(job_id: str) -> Path:
 
 def write_json_atomic(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     with tmp_path.open("w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
     tmp_path.replace(path)
@@ -103,6 +108,23 @@ def read_job(job_id: str) -> dict | None:
     return read_json(path)
 
 
+def raise_if_cancelled(job_id: str) -> None:
+    state = read_job(job_id)
+    if state and state.get("cancel_requested"):
+        raise JobCancelled("작업이 취소되었습니다.")
+
+
+
+def terminate_process(pid: object) -> bool:
+    try:
+        pid_int = int(pid)
+    except (TypeError, ValueError):
+        return False
+    try:
+        os.kill(pid_int, 15)
+        return True
+    except OSError:
+        return False
 def field_value(form: cgi.FieldStorage, name: str, default: str = "") -> str:
     if name not in form:
         return default
@@ -186,6 +208,15 @@ class LectureAIHandler(BaseHTTPRequestHandler):
         self.send_json({"error": "Not found."}, HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        if parsed.path.startswith("/jobs/"):
+            parts = [p for p in parsed.path.split("/") if p]
+            if len(parts) == 3 and parts[2] == "cancel":
+                self._handle_job_cancel(safe_name(parts[1], ""))
+                return
+            self.send_json({"error": "Not found."}, HTTPStatus.NOT_FOUND)
+            return
+
         if self.path not in {"/run", "/jobs"}:
             self.send_json({"error": "Not found."}, HTTPStatus.NOT_FOUND)
             return
@@ -196,6 +227,27 @@ class LectureAIHandler(BaseHTTPRequestHandler):
                 {"ok": False, "error": str(exc), "trace": traceback.format_exc(limit=8)},
                 HTTPStatus.INTERNAL_SERVER_ERROR,
             )
+
+    def _handle_job_cancel(self, job_id: str) -> None:
+        state = read_job(job_id) if job_id else None
+        if not state:
+            self.send_json({"ok": False, "error": "Job not found."}, HTTPStatus.NOT_FOUND)
+            return
+        if state.get("status") in {"done", "error", "canceled"}:
+            self.send_json({"ok": True, "job_id": job_id, "status": state.get("status")})
+            return
+        terminated = terminate_process(state.get("worker_pid"))
+        state = update_job(
+            job_id,
+            cancel_requested=True,
+            status="canceled" if terminated else "canceling",
+            phase="canceled" if terminated else state.get("phase", "canceling"),
+            progress=100 if terminated else state.get("progress", 0),
+            message="취소됨" if terminated else "취소 요청됨",
+            error="작업이 취소되었습니다." if terminated else None,
+            error_type="canceled" if terminated else None,
+        )
+        self.send_json({"ok": True, "job_id": job_id, "status": state.get("status")})
 
     def _handle_job_create(self) -> None:
         request_started = time.perf_counter()
@@ -208,18 +260,20 @@ class LectureAIHandler(BaseHTTPRequestHandler):
             status="queued",
             phase="queued",
             progress=0,
+            cancel_requested=False,
             message="작업 대기 중",
             created_at=time.time(),
             result_url=f"/jobs/{job_id}/result",
             error=None,
             error_type=None,
         )
-        worker = threading.Thread(
+        worker = multiprocessing.Process(
             target=run_job,
             args=(job_id, config, result_path, request_started),
             daemon=True,
         )
         worker.start()
+        update_job(job_id, worker_pid=worker.pid)
         self.send_json(
             {
                 "ok": True,
@@ -375,7 +429,9 @@ def run_job(job_id: str, config: dict, result_path: Path, request_started: float
         summary_path = OUTPUT_DIR / f"{stem}_summary.json"
         report_path = OUTPUT_DIR / f"{stem}_report.md"
 
+        raise_if_cancelled(job_id)
         update_job(job_id, status="running", phase="transcribing", progress=8, message="전사 준비 중")
+        raise_if_cancelled(job_id)
         transcribe_started = time.perf_counter()
         run_transcribe_phase(
             video_path=video_path,
@@ -393,6 +449,7 @@ def run_job(job_id: str, config: dict, result_path: Path, request_started: float
             keep_media=True,
         )
         transcribe_seconds = time.perf_counter() - transcribe_started
+        raise_if_cancelled(job_id)
         update_job(job_id, phase="transcribed", progress=48, message="전사 완료")
 
         video_exts = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"}
@@ -406,6 +463,7 @@ def run_job(job_id: str, config: dict, result_path: Path, request_started: float
         if config["correct_transcript_enabled"]:
             if not os.environ.get("OPENAI_API_KEY"):
                 raise EnvironmentError("OPENAI_API_KEY가 설정되지 않았습니다.")
+            raise_if_cancelled(job_id)
             update_job(job_id, phase="correcting", progress=55, message="전사 교정 중")
             correction_started = time.perf_counter()
             run_correction_phase(
@@ -414,6 +472,7 @@ def run_job(job_id: str, config: dict, result_path: Path, request_started: float
                 openai_model=config["openai_model"],
             )
             correction_seconds = time.perf_counter() - correction_started
+            raise_if_cancelled(job_id)
             display_transcript_path = corrected_transcript_path
             update_job(job_id, phase="corrected", progress=62, message="전사 교정 완료")
 
@@ -454,6 +513,7 @@ def run_job(job_id: str, config: dict, result_path: Path, request_started: float
         if config["full_pipeline"]:
             if not os.environ.get("OPENAI_API_KEY"):
                 raise EnvironmentError("OPENAI_API_KEY가 설정되지 않았습니다.")
+            raise_if_cancelled(job_id)
             update_job(job_id, phase="analyzing", progress=68, message="강의 분석 중")
             analysis_started = time.perf_counter()
             run_analyze_phase(
@@ -466,6 +526,7 @@ def run_job(job_id: str, config: dict, result_path: Path, request_started: float
             )
             analysis_seconds = time.perf_counter() - analysis_started
 
+            raise_if_cancelled(job_id)
             update_job(job_id, phase="summarizing", progress=92, message="결과 정리 중")
             summary_data = read_json(summary_path)
             analysis_data = read_json(analysis_path)
@@ -485,6 +546,7 @@ def run_job(job_id: str, config: dict, result_path: Path, request_started: float
             response_payload["chunk_count"] = len(analysis_data.get("analysis", []))
             response_payload["timing"]["analysis_seconds"] = round(analysis_seconds, 1)
 
+        raise_if_cancelled(job_id)
         response_payload["timing"]["total_seconds"] = round(time.perf_counter() - request_started, 1)
         write_json_atomic(result_path, response_payload)
         update_job(
@@ -494,6 +556,16 @@ def run_job(job_id: str, config: dict, result_path: Path, request_started: float
             progress=100,
             message="완료",
             result_url=f"/jobs/{job_id}/result",
+        )
+    except JobCancelled as exc:
+        update_job(
+            job_id,
+            status="canceled",
+            phase="canceled",
+            progress=100,
+            message="취소됨",
+            error=str(exc),
+            error_type="canceled",
         )
     except Exception as exc:
         error_type = None
@@ -1328,6 +1400,7 @@ let bookmarks = [];
 let bookmarkIdCounter = 0;
 let currentVideoEl = null;
 let activeSegIndex = -1;
+let currentJobId = null;
 
 function setStatus(text, state) {
   pillText.textContent = text;
@@ -1406,6 +1479,7 @@ form.addEventListener("submit", async (e) => {
   bookmarkIdCounter = 0;
   activeSegIndex = -1;
   currentVideoEl = null;
+  currentJobId = null;
   setStatus("처리 중...", "active");
   submitTime = Date.now();
   renderJobLoading({ progress: 0, message: "작업 등록 중", phase: "queued" });
@@ -1414,6 +1488,7 @@ form.addEventListener("submit", async (e) => {
     const resp = await fetch("/jobs", { method: "POST", body: new FormData(form) });
     const data = await resp.json();
     if (!resp.ok || !data.ok) throw new Error(data.error || "작업 등록 실패");
+    currentJobId = data.job_id;
     await pollJob(data.job_id);
   } catch (err) {
     setStatus("오류", "error");
@@ -1454,7 +1529,28 @@ async function pollJob(jobId) {
       throw new Error((job.error || "작업 실패") + hint);
     }
 
+    if (job.status === "canceled") {
+      setStatus("취소됨", "error");
+      resultBody.innerHTML = `<div class="error-panel">작업이 취소되었습니다.</div>`;
+      return;
+    }
+
     await sleep(1500);
+  }
+}
+
+async function cancelCurrentJob() {
+  if (!currentJobId) return;
+  const jobId = currentJobId;
+  const btn = document.getElementById("cancel-job-btn");
+  if (btn) btn.disabled = true;
+  try {
+    const resp = await fetch(`/jobs/${jobId}/cancel`, { method: "POST" });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || "취소 요청 실패");
+    renderJobLoading({ progress: 100, message: "취소 요청됨", phase: "canceling" });
+  } catch (err) {
+    resultBody.insertAdjacentHTML("afterbegin", `<div class="error-panel">${esc(err.message)}</div>`);
   }
 }
 
@@ -1481,6 +1577,7 @@ function renderJobLoading(job) {
         </div>
       </div>
       <div class="loading-note">작업은 서버 백그라운드에서 계속 실행됩니다. 이 화면은 서버 상태를 주기적으로 확인합니다.</div>
+      <button class="download-btn" id="cancel-job-btn" type="button" style="margin-top:14px;margin-bottom:0;color:var(--red);border-color:rgba(220,38,38,.25)">작업 취소</button>
     </div>`;
 }
 function seekVideo(time) {
@@ -1680,6 +1777,8 @@ function renderResult(d, elapsedMs) {
 }
 
 resultBody.addEventListener("click", (e) => {
+  const cancelBtn = e.target.closest("#cancel-job-btn");
+  if (cancelBtn) { cancelCurrentJob(); return; }
   const timeLink = e.target.closest(".seg-time-link");
   if (timeLink) { seekVideo(parseFloat(timeLink.dataset.time)); return; }
   const bmBtn = e.target.closest(".seg-bookmark-btn");
