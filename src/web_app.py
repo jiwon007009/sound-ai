@@ -1048,7 +1048,7 @@ INDEX_HTML = """<!doctype html>
 
 <div class="page">
 
-  <form id="run-form" class="form-card">
+  <form id="run-form" class="form-card" novalidate>
 
     <!-- 입력 -->
     <div class="form-group">
@@ -1124,7 +1124,7 @@ INDEX_HTML = """<!doctype html>
           <div class="toggle-title">전체 분석</div>
           <div class="toggle-sub">LLM 요약 · 핵심 구간 · 보고서</div>
         </div>
-        <input id="full_pipeline" name="full_pipeline" type="checkbox" class="toggle-cb">
+        <input id="full_pipeline" name="full_pipeline" type="checkbox" class="toggle-cb" checked>
         <div class="toggle-switch"></div>
       </label>
       <label class="toggle-row">
@@ -1293,8 +1293,8 @@ form.addEventListener("submit", async (e) => {
     const resp = await fetch("/run", { method: "POST", body: new FormData(form) });
     const data = await resp.json();
     if (!resp.ok || !data.ok) {
-      const hint = data.error_type === "oom" ? "\n\n💡 배치 크기를 낮추거나 더 작은 모델을 선택해 보세요."
-                 : data.error_type === "unsupported_language" ? "\n\n💡 언어를 '자동'으로 바꾸거나 다른 언어를 시도해 보세요."
+      const hint = data.error_type === "oom" ? "\\n\\n💡 배치 크기를 낮추거나 더 작은 모델을 선택해 보세요."
+                 : data.error_type === "unsupported_language" ? "\\n\\n💡 언어를 '자동'으로 바꾸거나 다른 언어를 시도해 보세요."
                  : "";
       throw new Error((data.error || "실행 실패") + hint);
     }
@@ -1306,7 +1306,8 @@ form.addEventListener("submit", async (e) => {
     setStatus("완료", "active");
   } catch (err) {
     setStatus("오류", "error");
-    resultBody.innerHTML = `<div class="error-panel">${esc(err.message)}</div>`;
+    resultBody.innerHTML = `<div class="error-panel" style="font-size:14px;padding:18px 20px"><strong>오류가 발생했습니다</strong><br><br>${esc(err.message)}</div>`;
+    resultBody.scrollIntoView({ behavior: "smooth", block: "start" });
   } finally {
     clearInterval(timer);
     btn.disabled = false;

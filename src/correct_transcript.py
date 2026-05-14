@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from openai import OpenAI
@@ -83,12 +84,15 @@ def correct_transcript(
     client = OpenAI(api_key=api_key)
 
     corrected_segments = [dict(segment) for segment in segments]
-    for start in range(0, len(indexed_segments), batch_segments):
-        batch = indexed_segments[start : start + batch_segments]
-        corrections = _correct_batch(client, batch, model)
-        for index, text in corrections.items():
-            if 0 <= index < len(corrected_segments):
-                corrected_segments[index]["text"] = text
+    batches = [indexed_segments[s : s + batch_segments] for s in range(0, len(indexed_segments), batch_segments)]
+    print(f"Correcting {len(segments)} segments in {len(batches)} parallel batches...")
+    with ThreadPoolExecutor(max_workers=min(4, len(batches))) as pool:
+        futures = {pool.submit(_correct_batch, client, batch, model): batch for batch in batches}
+        for future in as_completed(futures):
+            corrections = future.result()
+            for index, text in corrections.items():
+                if 0 <= index < len(corrected_segments):
+                    corrected_segments[index]["text"] = text
 
     result = dict(data)
     result["segments"] = corrected_segments

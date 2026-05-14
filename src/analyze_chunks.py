@@ -6,6 +6,7 @@ import math
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from openai import OpenAI
@@ -345,6 +346,7 @@ def analyze_chunks(
     resume: bool = True,
     embedding_model: str = "text-embedding-3-small",
     use_embeddings: bool = True,
+    max_workers: int = 5,
 ) -> Path:
     input_path = Path(input_path)
     output_path = Path(output_path)
@@ -383,34 +385,30 @@ def analyze_chunks(
 
     results: list[dict] = list(existing_results)
 
-    for i, chunk in enumerate(chunks):
-        chunk_id = chunk["chunk_id"]
-        if chunk_id in done_ids:
-            continue
+    todo = [c for c in chunks if c["chunk_id"] not in done_ids]
+    print(f"Analyzing {len(todo)} chunks with {max_workers} workers...")
 
+    def _process(chunk: dict) -> dict:
+        chunk_id = chunk["chunk_id"]
         features = _heuristic_features(chunk, context)
         features["semantic_similarity"] = similarities.get(chunk_id)
-
-        print(f"  [{i+1}/{len(chunks)}] chunk {chunk_id} [{chunk['start']:.1f}s ~ {chunk['end']:.1f}s]")
         try:
-            raw_analysis = _analyze_single(client, chunk, context, features, model)
-            analysis = _normalize_analysis(chunk, raw_analysis, features)
+            raw = _analyze_single(client, chunk, context, features, model)
+            analysis = _normalize_analysis(chunk, raw, features)
         except Exception as exc:
-            print(f"    Warning: API call failed ({exc}), using fallback")
+            print(f"  Warning: chunk {chunk_id} failed ({exc}), using fallback")
             analysis = _fallback(chunk, context, features)
+        return {"chunk_id": chunk_id, "start": chunk["start"], "end": chunk["end"], "text": chunk["text"], **analysis}
 
-        results.append({
-            "chunk_id": chunk_id,
-            "start": chunk["start"],
-            "end": chunk["end"],
-            "text": chunk["text"],
-            **analysis,
-        })
-
-        _save_analysis(output_path, model, embedding_model, context, results)
-
-        if i < len(chunks) - 1:
-            time.sleep(delay)
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = {pool.submit(_process, c): c for c in todo}
+        done_count = 0
+        for future in as_completed(futures):
+            done_count += 1
+            result = future.result()
+            print(f"  [{done_count}/{len(todo)}] chunk {result['chunk_id']} done (score={result.get('importance_score', 0):.2f})")
+            results.append(result)
+            _save_analysis(output_path, model, embedding_model, context, results)
 
     results.sort(key=lambda r: r["chunk_id"])
     _save_analysis(output_path, model, embedding_model, context, results)
