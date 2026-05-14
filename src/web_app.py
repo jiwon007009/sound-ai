@@ -3,7 +3,9 @@ from __future__ import annotations
 import argparse
 import logging
 import socket
+import threading
 import warnings
+import uuid
 
 warnings.filterwarnings("ignore", category=DeprecationWarning, module="cgi")
 
@@ -30,8 +32,10 @@ INPUT_DIR = DATA_DIR / "input"
 AUDIO_DIR = DATA_DIR / "audio"
 OUTPUT_DIR = DATA_DIR / "output"
 CACHE_DIR = DATA_DIR / "cache"
+JOBS_DIR = DATA_DIR / "jobs"
 
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
+JOB_LOCK = threading.Lock()
 
 
 def ensure_runtime_environment() -> None:
@@ -45,7 +49,7 @@ def ensure_runtime_environment() -> None:
     os.environ.setdefault("HF_HOME", str(CACHE_DIR / "huggingface"))
     os.environ.setdefault("TORCH_HOME", str(CACHE_DIR / "torch"))
 
-    for directory in (INPUT_DIR, AUDIO_DIR, OUTPUT_DIR, CACHE_DIR):
+    for directory in (INPUT_DIR, AUDIO_DIR, OUTPUT_DIR, CACHE_DIR, JOBS_DIR):
         directory.mkdir(parents=True, exist_ok=True)
 
 
@@ -66,6 +70,39 @@ def read_json(path: Path) -> dict:
         return json.load(f)
 
 
+def job_state_path(job_id: str) -> Path:
+    return JOBS_DIR / f"{safe_name(job_id, '')}.json"
+
+
+def job_result_path(job_id: str) -> Path:
+    return JOBS_DIR / f"{safe_name(job_id, '')}_result.json"
+
+
+def write_json_atomic(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    with tmp_path.open("w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+    tmp_path.replace(path)
+
+
+def update_job(job_id: str, **updates: object) -> dict:
+    state_path = job_state_path(job_id)
+    with JOB_LOCK:
+        state = read_json(state_path) if state_path.exists() else {"job_id": job_id}
+        state.update(updates)
+        state["updated_at"] = time.time()
+        write_json_atomic(state_path, state)
+    return state
+
+
+def read_job(job_id: str) -> dict | None:
+    path = job_state_path(job_id)
+    if not path.exists():
+        return None
+    return read_json(path)
+
+
 def field_value(form: cgi.FieldStorage, name: str, default: str = "") -> str:
     if name not in form:
         return default
@@ -84,6 +121,29 @@ class LectureAIHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/":
             self.send_html(INDEX_HTML)
+            return
+
+        if parsed.path.startswith("/jobs/"):
+            parts = [p for p in parsed.path.split("/") if p]
+            if len(parts) not in {2, 3}:
+                self.send_json({"error": "Not found."}, HTTPStatus.NOT_FOUND)
+                return
+            job_id = safe_name(parts[1], "")
+            state = read_job(job_id) if job_id else None
+            if not state:
+                self.send_json({"error": "Job not found."}, HTTPStatus.NOT_FOUND)
+                return
+            if len(parts) == 3 and parts[2] == "result":
+                result_path = job_result_path(job_id)
+                if state.get("status") != "done" or not result_path.exists():
+                    self.send_json({"error": "Job result is not ready."}, HTTPStatus.ACCEPTED)
+                    return
+                self.send_json(read_json(result_path))
+                return
+            if len(parts) == 2:
+                self.send_json(state)
+                return
+            self.send_json({"error": "Not found."}, HTTPStatus.NOT_FOUND)
             return
 
         if parsed.path == "/result":
@@ -126,38 +186,55 @@ class LectureAIHandler(BaseHTTPRequestHandler):
         self.send_json({"error": "Not found."}, HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:
-        if self.path != "/run":
+        if self.path not in {"/run", "/jobs"}:
             self.send_json({"error": "Not found."}, HTTPStatus.NOT_FOUND)
             return
         try:
-            self._handle_run()
+            self._handle_job_create()
         except Exception as exc:
-            from transcribe import OOMError, UnsupportedLanguageError
-            if isinstance(exc, OOMError):
-                self.send_json(
-                    {"ok": False, "error": str(exc), "error_type": "oom"},
-                    HTTPStatus.INTERNAL_SERVER_ERROR,
-                )
-            elif isinstance(exc, UnsupportedLanguageError):
-                self.send_json(
-                    {"ok": False, "error": str(exc), "error_type": "unsupported_language"},
-                    HTTPStatus.UNPROCESSABLE_ENTITY,
-                )
-            else:
-                self.send_json(
-                    {"ok": False, "error": str(exc), "trace": traceback.format_exc(limit=8)},
-                    HTTPStatus.INTERNAL_SERVER_ERROR,
-                )
+            self.send_json(
+                {"ok": False, "error": str(exc), "trace": traceback.format_exc(limit=8)},
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
 
-    def _handle_run(self) -> None:
-        from main import run_analyze_phase, run_correction_phase, run_transcribe_phase
-        from transcribe import OOMError, UnsupportedLanguageError
+    def _handle_job_create(self) -> None:
+        request_started = time.perf_counter()
+        job_id = uuid.uuid4().hex[:12]
+        config = self._parse_job_request()
+        result_path = job_result_path(job_id)
+        update_job(
+            job_id,
+            ok=True,
+            status="queued",
+            phase="queued",
+            progress=0,
+            message="작업 대기 중",
+            created_at=time.time(),
+            result_url=f"/jobs/{job_id}/result",
+            error=None,
+            error_type=None,
+        )
+        worker = threading.Thread(
+            target=run_job,
+            args=(job_id, config, result_path, request_started),
+            daemon=True,
+        )
+        worker.start()
+        self.send_json(
+            {
+                "ok": True,
+                "job_id": job_id,
+                "status_url": f"/jobs/{job_id}",
+                "result_url": f"/jobs/{job_id}/result",
+            },
+            HTTPStatus.ACCEPTED,
+        )
 
+    def _parse_job_request(self) -> dict:
         request_started = time.perf_counter()
         content_length = int(self.headers.get("Content-Length", "0"))
         if content_length > MAX_UPLOAD_BYTES:
-            self.send_json({"ok": False, "error": "Upload is larger than 2GB."}, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
-            return
+            raise ValueError("Upload is larger than 2GB.")
 
         form = cgi.FieldStorage(
             fp=self.rfile,
@@ -169,7 +246,6 @@ class LectureAIHandler(BaseHTTPRequestHandler):
             },
         )
 
-        # Transcription settings
         model_name = field_value(form, "model", "small")
         language = field_value(form, "language", "ko").strip() or None
         batch_size = int(field_value(form, "batch_size", "16") or "16")
@@ -186,11 +262,7 @@ class LectureAIHandler(BaseHTTPRequestHandler):
 
         has_upload = upload is not None and getattr(upload, "filename", "")
         if input_url and has_upload:
-            self.send_json(
-                {"ok": False, "error": "Use either a video file or a URL. Clear the current selection before switching."},
-                HTTPStatus.BAD_REQUEST,
-            )
-            return
+            raise ValueError("Use either a video file or a URL. Clear the current selection before switching.")
 
         if input_url:
             stem = unique_stem("url_video")
@@ -209,129 +281,25 @@ class LectureAIHandler(BaseHTTPRequestHandler):
                     f.write(chunk)
             download_path = INPUT_DIR / f"{stem}.mp4"
         else:
-            self.send_json({"ok": False, "error": "파일을 업로드하거나 URL을 입력하세요."}, HTTPStatus.BAD_REQUEST)
-            return
+            raise ValueError("파일을 업로드하거나 URL을 입력하세요.")
 
-        audio_path = AUDIO_DIR / f"{stem}.wav"
-        transcript_path = OUTPUT_DIR / f"{stem}_transcript.json"
-        corrected_transcript_path = OUTPUT_DIR / f"{stem}_corrected_transcript.json"
-        chunks_path = OUTPUT_DIR / f"{stem}_chunks.json"
-        analysis_path = OUTPUT_DIR / f"{stem}_analysis.json"
-        summary_path = OUTPUT_DIR / f"{stem}_summary.json"
-        report_path = OUTPUT_DIR / f"{stem}_report.md"
-
-        # Phase 1: Transcription
-        transcribe_started = time.perf_counter()
-        run_transcribe_phase(
-            video_path=video_path,
-            audio_path=audio_path,
-            transcript_path=transcript_path,
-            model_name=model_name,
-            language=language,
-            batch_size=batch_size,
-            input_url=input_url or None,
-            download_path=download_path,
-            accuracy=accuracy,
-            initial_prompt=initial_prompt,
-            hotwords=hotwords,
-            enhance_audio=enhance_audio,
-            keep_media=True,
-        )
-        transcribe_seconds = time.perf_counter() - transcribe_started
-
-        video_exts = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"}
-        saved_video = next(
-            (f for f in INPUT_DIR.glob(f"{stem}.*") if f.suffix.lower() in video_exts),
-            None,
-        )
-
-        display_transcript_path = transcript_path
-        correction_seconds = None
-        if correct_transcript_enabled:
-            if not os.environ.get("OPENAI_API_KEY"):
-                self.send_json({"ok": False, "error": "OPENAI_API_KEY가 설정되지 않았습니다."}, HTTPStatus.BAD_REQUEST)
-                return
-            correction_started = time.perf_counter()
-            run_correction_phase(
-                transcript_path=transcript_path,
-                corrected_path=corrected_transcript_path,
-                openai_model=openai_model,
-            )
-            correction_seconds = time.perf_counter() - correction_started
-            display_transcript_path = corrected_transcript_path
-
-        transcript_data = read_json(display_transcript_path)
-        segments = transcript_data.get("segments", [])
-        align_warning = transcript_data.get("align_warning")
-        response_payload: dict = {
-            "ok": True,
-            "mode": "transcribe_only",
-            "paths": {"transcript": str(transcript_path.relative_to(ROOT_DIR))},
-            "transcript_url": f"/result?file={html.escape(display_transcript_path.name)}",
-            "corrected_transcript_url": (
-                f"/result?file={html.escape(corrected_transcript_path.name)}"
-                if correct_transcript_enabled
-                else None
-            ),
-            "correction_enabled": correct_transcript_enabled,
-            "transcript_preview": [
-                {"start": s.get("start"), "end": s.get("end"), "text": str(s.get("text", "")).strip()}
-                for s in segments
-            ],
-            "segment_count": len(segments),
-            "language": transcript_data.get("language"),
-            "languages": transcript_data.get("languages", []),
-            "multilingual": transcript_data.get("multilingual", False),
-            "align_warning": align_warning,
-            "video_url": f"/video?file={html.escape(saved_video.name)}" if saved_video else None,
-            "timing": {
-                "transcribe_seconds": round(transcribe_seconds, 1),
-                "correction_seconds": round(correction_seconds, 1) if correction_seconds is not None else None,
-                "analysis_seconds": None,
-                "total_seconds": None,
-            },
+        return {
+            "request_started": request_started,
+            "stem": stem,
+            "video_path": str(video_path) if video_path else None,
+            "download_path": str(download_path),
+            "model_name": model_name,
+            "language": language,
+            "batch_size": batch_size,
+            "accuracy": accuracy,
+            "initial_prompt": initial_prompt,
+            "hotwords": hotwords,
+            "enhance_audio": enhance_audio,
+            "full_pipeline": full_pipeline,
+            "correct_transcript_enabled": correct_transcript_enabled,
+            "openai_model": openai_model,
+            "input_url": input_url or None,
         }
-        if correct_transcript_enabled:
-            response_payload["paths"]["corrected_transcript"] = str(corrected_transcript_path.relative_to(ROOT_DIR))
-
-        # Phase 2-5: Full analysis
-        if full_pipeline:
-            if not os.environ.get("OPENAI_API_KEY"):
-                self.send_json({"ok": False, "error": "OPENAI_API_KEY가 설정되지 않았습니다."}, HTTPStatus.BAD_REQUEST)
-                return
-
-            analysis_started = time.perf_counter()
-            run_analyze_phase(
-                transcript_path=display_transcript_path,
-                chunks_path=chunks_path,
-                analysis_path=analysis_path,
-                summary_path=summary_path,
-                report_path=report_path,
-                openai_model=openai_model,
-            )
-            analysis_seconds = time.perf_counter() - analysis_started
-
-            summary_data = read_json(summary_path)
-            analysis_data = read_json(analysis_path)
-
-            response_payload["mode"] = "full_pipeline"
-            response_payload["paths"].update({
-                "chunks": str(chunks_path.relative_to(ROOT_DIR)),
-                "analysis": str(analysis_path.relative_to(ROOT_DIR)),
-                "summary": str(summary_path.relative_to(ROOT_DIR)),
-                "report": str(report_path.relative_to(ROOT_DIR)),
-            })
-            response_payload["report_download"] = f"/download?file={html.escape(report_path.name)}"
-            response_payload["lecture_title"] = summary_data.get("lecture_title", "")
-            response_payload["overall_summary"] = summary_data.get("overall_summary", "")
-            response_payload["key_concepts"] = summary_data.get("key_concepts", [])
-            response_payload["key_moments"] = summary_data.get("key_moments", [])
-            response_payload["chunk_count"] = len(analysis_data.get("analysis", []))
-            response_payload["timing"]["analysis_seconds"] = round(analysis_seconds, 1)
-
-        response_payload["timing"]["total_seconds"] = round(time.perf_counter() - request_started, 1)
-
-        self.send_json(response_payload)
 
     def send_html(self, content: str, status: HTTPStatus = HTTPStatus.OK) -> None:
         body = content.encode("utf-8")
@@ -389,6 +357,160 @@ class LectureAIHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: object) -> None:
         logger.info("%s - %s", self.address_string(), format % args)
+
+
+def run_job(job_id: str, config: dict, result_path: Path, request_started: float) -> None:
+    from main import run_analyze_phase, run_correction_phase, run_transcribe_phase
+    from transcribe import OOMError, UnsupportedLanguageError
+
+    try:
+        stem = config["stem"]
+        video_path = Path(config["video_path"]) if config.get("video_path") else None
+        download_path = Path(config["download_path"])
+        audio_path = AUDIO_DIR / f"{stem}.wav"
+        transcript_path = OUTPUT_DIR / f"{stem}_transcript.json"
+        corrected_transcript_path = OUTPUT_DIR / f"{stem}_corrected_transcript.json"
+        chunks_path = OUTPUT_DIR / f"{stem}_chunks.json"
+        analysis_path = OUTPUT_DIR / f"{stem}_analysis.json"
+        summary_path = OUTPUT_DIR / f"{stem}_summary.json"
+        report_path = OUTPUT_DIR / f"{stem}_report.md"
+
+        update_job(job_id, status="running", phase="transcribing", progress=8, message="전사 준비 중")
+        transcribe_started = time.perf_counter()
+        run_transcribe_phase(
+            video_path=video_path,
+            audio_path=audio_path,
+            transcript_path=transcript_path,
+            model_name=config["model_name"],
+            language=config["language"],
+            batch_size=config["batch_size"],
+            input_url=config["input_url"],
+            download_path=download_path,
+            accuracy=config["accuracy"],
+            initial_prompt=config["initial_prompt"],
+            hotwords=config["hotwords"],
+            enhance_audio=config["enhance_audio"],
+            keep_media=True,
+        )
+        transcribe_seconds = time.perf_counter() - transcribe_started
+        update_job(job_id, phase="transcribed", progress=48, message="전사 완료")
+
+        video_exts = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"}
+        saved_video = next(
+            (f for f in INPUT_DIR.glob(f"{stem}.*") if f.suffix.lower() in video_exts),
+            None,
+        )
+
+        display_transcript_path = transcript_path
+        correction_seconds = None
+        if config["correct_transcript_enabled"]:
+            if not os.environ.get("OPENAI_API_KEY"):
+                raise EnvironmentError("OPENAI_API_KEY가 설정되지 않았습니다.")
+            update_job(job_id, phase="correcting", progress=55, message="전사 교정 중")
+            correction_started = time.perf_counter()
+            run_correction_phase(
+                transcript_path=transcript_path,
+                corrected_path=corrected_transcript_path,
+                openai_model=config["openai_model"],
+            )
+            correction_seconds = time.perf_counter() - correction_started
+            display_transcript_path = corrected_transcript_path
+            update_job(job_id, phase="corrected", progress=62, message="전사 교정 완료")
+
+        transcript_data = read_json(display_transcript_path)
+        segments = transcript_data.get("segments", [])
+        align_warning = transcript_data.get("align_warning")
+        response_payload: dict = {
+            "ok": True,
+            "mode": "transcribe_only",
+            "paths": {"transcript": str(transcript_path.relative_to(ROOT_DIR))},
+            "transcript_url": f"/result?file={html.escape(display_transcript_path.name)}",
+            "corrected_transcript_url": (
+                f"/result?file={html.escape(corrected_transcript_path.name)}"
+                if config["correct_transcript_enabled"]
+                else None
+            ),
+            "correction_enabled": config["correct_transcript_enabled"],
+            "transcript_preview": [
+                {"start": s.get("start"), "end": s.get("end"), "text": str(s.get("text", "")).strip()}
+                for s in segments
+            ],
+            "segment_count": len(segments),
+            "language": transcript_data.get("language"),
+            "languages": transcript_data.get("languages", []),
+            "multilingual": transcript_data.get("multilingual", False),
+            "align_warning": align_warning,
+            "video_url": f"/video?file={html.escape(saved_video.name)}" if saved_video else None,
+            "timing": {
+                "transcribe_seconds": round(transcribe_seconds, 1),
+                "correction_seconds": round(correction_seconds, 1) if correction_seconds is not None else None,
+                "analysis_seconds": None,
+                "total_seconds": None,
+            },
+        }
+        if config["correct_transcript_enabled"]:
+            response_payload["paths"]["corrected_transcript"] = str(corrected_transcript_path.relative_to(ROOT_DIR))
+
+        if config["full_pipeline"]:
+            if not os.environ.get("OPENAI_API_KEY"):
+                raise EnvironmentError("OPENAI_API_KEY가 설정되지 않았습니다.")
+            update_job(job_id, phase="analyzing", progress=68, message="강의 분석 중")
+            analysis_started = time.perf_counter()
+            run_analyze_phase(
+                transcript_path=display_transcript_path,
+                chunks_path=chunks_path,
+                analysis_path=analysis_path,
+                summary_path=summary_path,
+                report_path=report_path,
+                openai_model=config["openai_model"],
+            )
+            analysis_seconds = time.perf_counter() - analysis_started
+
+            update_job(job_id, phase="summarizing", progress=92, message="결과 정리 중")
+            summary_data = read_json(summary_path)
+            analysis_data = read_json(analysis_path)
+
+            response_payload["mode"] = "full_pipeline"
+            response_payload["paths"].update({
+                "chunks": str(chunks_path.relative_to(ROOT_DIR)),
+                "analysis": str(analysis_path.relative_to(ROOT_DIR)),
+                "summary": str(summary_path.relative_to(ROOT_DIR)),
+                "report": str(report_path.relative_to(ROOT_DIR)),
+            })
+            response_payload["report_download"] = f"/download?file={html.escape(report_path.name)}"
+            response_payload["lecture_title"] = summary_data.get("lecture_title", "")
+            response_payload["overall_summary"] = summary_data.get("overall_summary", "")
+            response_payload["key_concepts"] = summary_data.get("key_concepts", [])
+            response_payload["key_moments"] = summary_data.get("key_moments", [])
+            response_payload["chunk_count"] = len(analysis_data.get("analysis", []))
+            response_payload["timing"]["analysis_seconds"] = round(analysis_seconds, 1)
+
+        response_payload["timing"]["total_seconds"] = round(time.perf_counter() - request_started, 1)
+        write_json_atomic(result_path, response_payload)
+        update_job(
+            job_id,
+            status="done",
+            phase="done",
+            progress=100,
+            message="완료",
+            result_url=f"/jobs/{job_id}/result",
+        )
+    except Exception as exc:
+        error_type = None
+        if isinstance(exc, OOMError):
+            error_type = "oom"
+        elif isinstance(exc, UnsupportedLanguageError):
+            error_type = "unsupported_language"
+        update_job(
+            job_id,
+            status="error",
+            phase="error",
+            progress=100,
+            message="오류",
+            error=str(exc),
+            error_type=error_type,
+            trace=traceback.format_exc(limit=8),
+        )
 
 
 INDEX_HTML = """<!doctype html>
@@ -1286,81 +1408,82 @@ form.addEventListener("submit", async (e) => {
   currentVideoEl = null;
   setStatus("처리 중...", "active");
   submitTime = Date.now();
-  const isFull = fullPipelineCb.checked;
-  const timer = startLoading(isFull);
+  renderJobLoading({ progress: 0, message: "작업 등록 중", phase: "queued" });
 
   try {
-    const resp = await fetch("/run", { method: "POST", body: new FormData(form) });
+    const resp = await fetch("/jobs", { method: "POST", body: new FormData(form) });
     const data = await resp.json();
-    if (!resp.ok || !data.ok) {
-      const hint = data.error_type === "oom" ? "\\n\\n💡 배치 크기를 낮추거나 더 작은 모델을 선택해 보세요."
-                 : data.error_type === "unsupported_language" ? "\\n\\n💡 언어를 '자동'으로 바꾸거나 다른 언어를 시도해 보세요."
-                 : "";
-      throw new Error((data.error || "실행 실패") + hint);
-    }
-    latestResult = data;
-    latestElapsedMs = Date.now() - submitTime;
-    resultTranscriptToggle.checked = true;
-    resultControls.classList.remove("hidden");
-    renderResult(data, latestElapsedMs);
-    setStatus("완료", "active");
+    if (!resp.ok || !data.ok) throw new Error(data.error || "작업 등록 실패");
+    await pollJob(data.job_id);
   } catch (err) {
     setStatus("오류", "error");
     resultBody.innerHTML = `<div class="error-panel" style="font-size:14px;padding:18px 20px"><strong>오류가 발생했습니다</strong><br><br>${esc(err.message)}</div>`;
     resultBody.scrollIntoView({ behavior: "smooth", block: "start" });
   } finally {
-    clearInterval(timer);
     btn.disabled = false;
   }
 });
 
-function startLoading(isFull) {
-  const start = Date.now();
-  const modelFactor = { base: 0.6, small: 1.0, "large-v3": 3.2 }[modelSel.value] || 1.0;
-  const accFactor = { fast: 0.75, balanced: 1.0, accurate: 1.35 }[accuracySel.value] || 1.0;
-  const hasUrl = inputUrl.value.trim().length > 0;
-  const baseSec = videoDuration ? Math.max(45, Math.round(videoDuration * modelFactor * accFactor + 30)) : null;
-  const totalSec = baseSec ? (isFull ? baseSec + Math.round(baseSec * 0.4) : baseSec) : null;
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 
-  function update() {
-    const elapsed = Math.floor((Date.now() - start) / 1000);
-    const pct = totalSec ? Math.min(95, Math.round((elapsed / totalSec) * 100)) : Math.min(88, 12 + elapsed * 2);
-    const rem = totalSec ? Math.max(0, totalSec - elapsed) : null;
-    const stage = getStage(pct, hasUrl, isFull);
-    resultBody.innerHTML = `
-      <div class="loading-panel">
-        <div class="loading-stage"><div class="spinner"></div>${stage}</div>
-        <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-        <div class="loading-stats">
-          <div class="loading-stat">
-            <div class="loading-stat-label">경과</div>
-            <div class="loading-stat-value">${fmtDur(elapsed)}</div>
-          </div>
-          <div class="loading-stat">
-            <div class="loading-stat-label">남은 시간</div>
-            <div class="loading-stat-value">${rem === null ? "—" : fmtDur(rem)}</div>
-          </div>
-          <div class="loading-stat">
-            <div class="loading-stat-label">진행률</div>
-            <div class="loading-stat-value">${totalSec ? pct + "%" : "—"}</div>
-          </div>
-        </div>
-        <div class="loading-note">첫 실행 또는 새 모델 선택 시 모델 다운로드로 더 오래 걸릴 수 있습니다.</div>
-      </div>`;
+async function pollJob(jobId) {
+  while (true) {
+    const resp = await fetch(`/jobs/${jobId}`);
+    const job = await resp.json();
+    if (!resp.ok) throw new Error(job.error || "작업 상태 조회 실패");
+    renderJobLoading(job);
+
+    if (job.status === "done") {
+      const resultResp = await fetch(`/jobs/${jobId}/result`);
+      const data = await resultResp.json();
+      if (!resultResp.ok || !data.ok) throw new Error(data.error || "결과 조회 실패");
+      latestResult = data;
+      latestElapsedMs = Date.now() - submitTime;
+      resultTranscriptToggle.checked = true;
+      resultControls.classList.remove("hidden");
+      renderResult(data, latestElapsedMs);
+      setStatus("완료", "active");
+      return;
+    }
+
+    if (job.status === "error") {
+      const hint = job.error_type === "oom" ? "\\n\\n배치 크기를 낮추거나 더 작은 모델을 선택해 보세요."
+                 : job.error_type === "unsupported_language" ? "\\n\\n언어를 '자동'으로 바꾸거나 다른 언어를 시도해 보세요."
+                 : "";
+      throw new Error((job.error || "작업 실패") + hint);
+    }
+
+    await sleep(1500);
   }
-  update();
-  return setInterval(update, 1000);
 }
 
-function getStage(pct, hasUrl, isFull) {
-  if (hasUrl && pct < 20) return "영상 다운로드 중";
-  if (pct < 35) return "오디오 추출 및 보정 중";
-  if (pct < 80) return "WhisperX 전사 실행 중 (GPU)";
-  if (!isFull || pct < 85) return "타임스탬프 정렬 및 저장 중";
-  if (pct < 90) return "청크 분리 및 LLM 분석 중";
-  return "강의 요약 및 보고서 생성 중";
+function renderJobLoading(job) {
+  const elapsed = submitTime ? Math.floor((Date.now() - submitTime) / 1000) : 0;
+  const pct = Math.max(0, Math.min(100, Math.round(job.progress || 0)));
+  const stage = job.message || job.phase || "처리 중";
+  resultBody.innerHTML = `
+    <div class="loading-panel">
+      <div class="loading-stage"><div class="spinner"></div>${esc(stage)}</div>
+      <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+      <div class="loading-stats">
+        <div class="loading-stat">
+          <div class="loading-stat-label">경과</div>
+          <div class="loading-stat-value">${fmtDur(elapsed)}</div>
+        </div>
+        <div class="loading-stat">
+          <div class="loading-stat-label">진행률</div>
+          <div class="loading-stat-value">${pct}%</div>
+        </div>
+        <div class="loading-stat">
+          <div class="loading-stat-label">단계</div>
+          <div class="loading-stat-value" style="font-size:13px">${esc(job.phase || "-")}</div>
+        </div>
+      </div>
+      <div class="loading-note">작업은 서버 백그라운드에서 계속 실행됩니다. 이 화면은 서버 상태를 주기적으로 확인합니다.</div>
+    </div>`;
 }
-
 function seekVideo(time) {
   if (currentVideoEl) { currentVideoEl.currentTime = time; currentVideoEl.play(); }
 }

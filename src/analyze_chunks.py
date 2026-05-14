@@ -398,7 +398,7 @@ def analyze_chunks(
         except Exception as exc:
             print(f"  Warning: chunk {chunk_id} failed ({exc}), using fallback")
             analysis = _fallback(chunk, context, features)
-        return {"chunk_id": chunk_id, "start": chunk["start"], "end": chunk["end"], "text": chunk["text"], **analysis}
+        return {"chunk_id": chunk_id, "start": chunk["start"], "end": chunk["end"], "text": chunk["text"], "segments": chunk.get("segments", []), **analysis}
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = {pool.submit(_process, c): c for c in todo}
