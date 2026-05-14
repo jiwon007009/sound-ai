@@ -404,6 +404,7 @@ def analyze_chunks(
             "start": chunk["start"],
             "end": chunk["end"],
             "text": chunk["text"],
+            "segments": chunk.get("segments", []),
             **analysis,
         })
 

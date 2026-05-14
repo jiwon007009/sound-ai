@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 
 from openai import OpenAI
@@ -27,6 +28,88 @@ _SYSTEM_PROMPT = """당신은 대학 강의 전체를 종합하여 요약하는 
 }
 
 key_moments는 importance_score가 높은 상위 구간들 중 실제로 중요하다고 판단되는 것만 포함하세요."""
+
+
+PINPOINT_IMPORTANT_PATTERNS = [
+    r"\uC911\uC694",
+    r"\uD575\uC2EC",
+    r"\uACB0\uB860",
+    r"\uC694\uC57D",
+    r"\uC815\uB9AC",
+    r"\uBC18\uB4DC\uC2DC",
+    r"\uAE30\uC5B5",
+    r"\uC2DC\uD5D8",
+    r"\uCD9C\uC81C",
+    r"takeaway",
+]
+
+PINPOINT_FILLER_PATTERNS = [
+    r"\uC548\uB155\uD558\uC138\uC694",
+    r"\uB4E4\uB9AC\uC2DC\uB098\uC694",
+    r"\uC7A0\uC2DC\uB9CC\uC694",
+    r"\uC5EC\uBCF4\uC138\uC694",
+]
+
+
+def _pattern_hits(text: str, patterns: list[str]) -> int:
+    return sum(1 for pattern in patterns if re.search(pattern, text, flags=re.IGNORECASE))
+
+
+def _choose_best_segment(chunk: dict, moment: dict, lecture_context: dict) -> dict:
+    segments = chunk.get("segments") or []
+    if not segments:
+        return {
+            "start": chunk.get("start", 0),
+            "end": chunk.get("end", chunk.get("start", 0)),
+            "anchor_text": "",
+            "segment_index": None,
+            "confidence": 0.0,
+            "method": "chunk_fallback",
+        }
+
+    keywords = [
+        str(value).strip().lower()
+        for value in lecture_context.get("core_keywords", [])
+        if str(value).strip()
+    ]
+    moment_text = " ".join(str(moment.get(key, "")) for key in ("title", "reason")).lower()
+    moment_tokens = re.findall(r"[\w\uAC00-\uD7A3]{2,}", moment_text)
+
+    scored: list[tuple[float, int, dict]] = []
+    total = max(1, len(segments))
+    for index, segment in enumerate(segments):
+        text = str(segment.get("text", "")).strip()
+        text_lower = text.lower()
+        length_score = min(1.0, len(text) / 120)
+        important_hits = _pattern_hits(text, PINPOINT_IMPORTANT_PATTERNS)
+        filler_hits = _pattern_hits(text, PINPOINT_FILLER_PATTERNS)
+        keyword_hits = sum(1 for keyword in keywords if keyword in text_lower)
+        moment_hits = sum(1 for token in moment_tokens if token in text_lower)
+        early_intro_penalty = 0.12 if index == 0 and total > 1 else 0.0
+        position_bonus = max(0.0, 0.08 * (1 - abs((index / total) - 0.35)))
+
+        score = (
+            important_hits * 0.45
+            + keyword_hits * 0.16
+            + min(3, moment_hits) * 0.08
+            + length_score * 0.18
+            + position_bonus
+            - filler_hits * 0.35
+            - early_intro_penalty
+        )
+        scored.append((score, index, segment))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    best_score, best_index, best_segment = scored[0]
+    best_text = str(best_segment.get("text", "")).strip()
+    return {
+        "start": best_segment.get("start", chunk.get("start", 0)),
+        "end": best_segment.get("end", chunk.get("end", chunk.get("start", 0))),
+        "anchor_text": best_text,
+        "segment_index": best_index,
+        "confidence": round(max(0.2, min(0.95, best_score / 1.4)), 2),
+        "method": "heuristic_segment_pinpoint",
+    }
 
 
 def summarize_lecture(
@@ -91,10 +174,15 @@ def summarize_lecture(
         cid = moment.get("chunk_id")
         orig = analysis_map.get(cid)
         if orig:
+            pinpoint = _choose_best_segment(orig, moment, lecture_context)
             enriched.append({
                 **moment,
-                "start": orig["start"],
-                "end": orig["end"],
+                "start": pinpoint["start"],
+                "end": pinpoint["end"],
+                "chunk_start": orig["start"],
+                "chunk_end": orig["end"],
+                "anchor_text": pinpoint["anchor_text"],
+                "pinpoint": pinpoint,
                 "tags": orig.get("tags", []),
                 "importance_score": orig.get("importance_score", 0),
             })

@@ -1483,15 +1483,6 @@ function renderJobLoading(job) {
       <div class="loading-note">작업은 서버 백그라운드에서 계속 실행됩니다. 이 화면은 서버 상태를 주기적으로 확인합니다.</div>
     </div>`;
 }
-function getStage(pct, hasUrl, isFull) {
-  if (hasUrl && pct < 20) return "영상 다운로드 중";
-  if (pct < 35) return "오디오 추출 및 보정 중";
-  if (pct < 80) return "WhisperX 전사 실행 중 (GPU)";
-  if (!isFull || pct < 85) return "타임스탬프 정렬 및 저장 중";
-  if (pct < 90) return "청크 분리 및 LLM 분석 중";
-  return "강의 요약 및 보고서 생성 중";
-}
-
 function seekVideo(time) {
   if (currentVideoEl) { currentVideoEl.currentTime = time; currentVideoEl.play(); }
 }
