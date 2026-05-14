@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import logging
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 from download_video import download_video
 from extract_audio import extract_audio
@@ -104,7 +107,7 @@ def run_analyze_phase(
     pause_threshold: float = 2.0,
     resume: bool = True,
 ) -> Path:
-    print("\n--- Phase 2: Chunking transcript ---")
+    logger.info("Phase 2: Chunking transcript")
     chunk_transcript(
         transcript_path,
         chunks_path,
@@ -114,13 +117,13 @@ def run_analyze_phase(
         pause_threshold=pause_threshold,
     )
 
-    print("\n--- Phase 3: Analyzing chunks with LLM ---")
+    logger.info("Phase 3: Analyzing chunks with LLM")
     analyze_chunks(chunks_path, analysis_path, model=openai_model, resume=resume)
 
-    print("\n--- Phase 4: Summarizing full lecture ---")
+    logger.info("Phase 4: Summarizing full lecture")
     summarize_lecture(analysis_path, summary_path, model=openai_model)
 
-    print("\n--- Phase 5: Exporting Markdown report ---")
+    logger.info("Phase 5: Exporting Markdown report")
     return export_markdown(summary_path, analysis_path, report_path)
 
 
@@ -129,7 +132,7 @@ def run_correction_phase(
     corrected_path: str | Path,
     openai_model: str = "gpt-4o-mini",
 ) -> Path:
-    print("\n--- Phase 2: Correcting transcript with LLM ---")
+    logger.info("Phase 2: Correcting transcript with LLM")
     return correct_transcript(transcript_path, corrected_path, model=openai_model)
 
 
